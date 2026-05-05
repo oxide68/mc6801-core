@@ -190,12 +190,7 @@ impl fmt::Display for Registers {
         write!(
             f,
             "PC={:04X} A={:02X} B={:02X} X={:04X} S={:04X} {}",
-            self.pc,
-            self.a,
-            self.b,
-            self.x,
-            self.s,
-            self.cc,
+            self.pc, self.a, self.b, self.x, self.s, self.cc,
         )
     }
 }

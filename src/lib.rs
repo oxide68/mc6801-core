@@ -51,11 +51,13 @@ pub(crate) mod addressing;
 pub(crate) mod alu;
 
 mod cpu;
+pub mod internal;
 pub mod memory;
 pub mod peripheral;
 pub mod registers;
 
 pub use cpu::{Cpu, instruction_cycles};
+pub use internal::InternalPeripheral;
 pub use memory::Memory;
 pub use peripheral::{BusSignals, Clocked};
 pub use registers::{ConditionCodes, Registers};

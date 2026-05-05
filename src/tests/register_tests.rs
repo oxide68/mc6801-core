@@ -18,10 +18,10 @@ use crate::registers::{ConditionCodes, Registers};
 use std::mem;
 
 // Field offsets into the `#[repr(C)]` Registers struct (JIT/FFI contract).
-const OFF_A:  usize = 0;
-const OFF_B:  usize = 1;
-const OFF_X:  usize = 2;
-const OFF_S:  usize = 4;
+const OFF_A: usize = 0;
+const OFF_B: usize = 1;
+const OFF_X: usize = 2;
+const OFF_S: usize = 4;
 const OFF_PC: usize = 6;
 const OFF_CC: usize = 8;
 
@@ -78,10 +78,10 @@ fn registers_size_and_align() {
 /// Each field offset must match the constants used by JIT/FFI callers.
 #[test]
 fn registers_field_offsets() {
-    assert_eq!(mem::offset_of!(Registers, a),  OFF_A);
-    assert_eq!(mem::offset_of!(Registers, b),  OFF_B);
-    assert_eq!(mem::offset_of!(Registers, x),  OFF_X);
-    assert_eq!(mem::offset_of!(Registers, s),  OFF_S);
+    assert_eq!(mem::offset_of!(Registers, a), OFF_A);
+    assert_eq!(mem::offset_of!(Registers, b), OFF_B);
+    assert_eq!(mem::offset_of!(Registers, x), OFF_X);
+    assert_eq!(mem::offset_of!(Registers, s), OFF_S);
     assert_eq!(mem::offset_of!(Registers, pc), OFF_PC);
     assert_eq!(mem::offset_of!(Registers, cc), OFF_CC);
 }

@@ -243,7 +243,7 @@ fn jmp_indexed_zero_offset() {
     let (mut cpu, mut mem) = setup(
         &[
             0xCE, 0x12, 0x34, // LDX #$1234
-            0x6E, 0x00,       // JMP 0,X
+            0x6E, 0x00, // JMP 0,X
         ],
         0x0400,
     );
@@ -309,9 +309,9 @@ fn bsr_rts() {
     let (mut cpu, mut mem) = setup(
         &[
             0x8D, 0x02, // BSR +2 → subroutine at 0x0404
-            0x01,       // NOP (return point 0x0402)
-            0x01,       // NOP (0x0403)
-            0x39,       // RTS (0x0404)
+            0x01, // NOP (return point 0x0402)
+            0x01, // NOP (0x0403)
+            0x39, // RTS (0x0404)
         ],
         0x0400,
     );
@@ -348,9 +348,9 @@ fn psha_pula() {
     let (mut cpu, mut mem) = setup(
         &[
             0x86, 0x42, // LDAA #$42
-            0x36,       // PSHA
+            0x36, // PSHA
             0x86, 0x00, // LDAA #$00
-            0x32,       // PULA
+            0x32, // PULA
         ],
         0x0400,
     );
@@ -370,9 +370,9 @@ fn pshb_pulb() {
     let (mut cpu, mut mem) = setup(
         &[
             0xC6, 0x77, // LDAB #$77
-            0x37,       // PSHB
+            0x37, // PSHB
             0xC6, 0x00, // LDAB #$00
-            0x33,       // PULB
+            0x33, // PULB
         ],
         0x0400,
     );
@@ -416,7 +416,7 @@ fn tab_transfer_a_to_b() {
     let (mut cpu, mut mem) = setup(
         &[
             0x86, 0x42, // LDAA #$42
-            0x16,       // TAB
+            0x16, // TAB
         ],
         0x0400,
     );
@@ -431,7 +431,7 @@ fn tba_transfer_b_to_a() {
     let (mut cpu, mut mem) = setup(
         &[
             0xC6, 0x55, // LDAB #$55
-            0x17,       // TBA
+            0x17, // TBA
         ],
         0x0400,
     );
@@ -449,7 +449,7 @@ fn xgdx_exchange_d_and_x() {
             0x86, 0x12, // LDAA #$12
             0xC6, 0x34, // LDAB #$34 → D = $1234
             0xCE, 0xAB, 0xCD, // LDX #$ABCD
-            0x18,       // XGDX
+            0x18, // XGDX
         ],
         0x0400,
     );
@@ -458,7 +458,7 @@ fn xgdx_exchange_d_and_x() {
     cpu.step(&mut mem);
     cpu.step(&mut mem); // XGDX
     assert_eq!(cpu.registers().d(), 0xABCD); // D now has old X
-    assert_eq!(cpu.registers().x, 0x1234);   // X now has old D
+    assert_eq!(cpu.registers().x, 0x1234); // X now has old D
 }
 
 #[test]
@@ -467,8 +467,8 @@ fn tsx_txs() {
     let (mut cpu, mut mem) = setup(
         &[
             0xCE, 0x10, 0x00, // LDX #$1000
-            0x35,             // TXS  → S = $0FFF
-            0x30,             // TSX  → X = S+1 = $1000
+            0x35, // TXS  → S = $0FFF
+            0x30, // TSX  → X = S+1 = $1000
         ],
         0x0400,
     );
@@ -484,12 +484,12 @@ fn tap_tpa() {
     // Set all CC flags via TPA → A should contain CC; then modify A, TAP → CC updated
     let (mut cpu, mut mem) = setup(
         &[
-            0x0F,       // SEI → I=1
-            0x07,       // TPA → A = CC
-            0x16,       // TAB (save CC in B)
+            0x0F, // SEI → I=1
+            0x07, // TPA → A = CC
+            0x16, // TAB (save CC in B)
             0x86, 0x00, // LDAA #$00
-            0x06,       // TAP → CC = $00 (I=1 deferred)
-            0x01,       // NOP (deferred I update applied here)
+            0x06, // TAP → CC = $00 (I=1 deferred)
+            0x01, // NOP (deferred I update applied here)
         ],
         0x0400,
     );
@@ -516,7 +516,7 @@ fn mul_instruction() {
         &[
             0x86, 0x0A, // LDAA #10
             0xC6, 0x14, // LDAB #20
-            0x3D,       // MUL
+            0x3D, // MUL
         ],
         0x0400,
     );
@@ -532,8 +532,8 @@ fn abx_instruction() {
     let (mut cpu, mut mem) = setup(
         &[
             0xCE, 0x10, 0x00, // LDX #$1000
-            0xC6, 0x42,       // LDAB #$42
-            0x3A,             // ABX
+            0xC6, 0x42, // LDAB #$42
+            0x3A, // ABX
         ],
         0x0400,
     );
@@ -579,7 +579,7 @@ fn std_direct() {
     let (mut cpu, mut mem) = setup(
         &[
             0xCC, 0xAA, 0xBB, // LDD #$AABB
-            0xDD, 0x20,       // STD <$20
+            0xDD, 0x20, // STD <$20
         ],
         0x0400,
     );
@@ -599,7 +599,7 @@ fn lda_indexed_zero_offset() {
     let (mut cpu, mut mem) = setup(
         &[
             0xCE, 0x05, 0x00, // LDX #$0500
-            0xA6, 0x00,       // LDAA 0,X
+            0xA6, 0x00, // LDAA 0,X
         ],
         0x0400,
     );
@@ -615,7 +615,7 @@ fn lda_indexed_nonzero_offset() {
     let (mut cpu, mut mem) = setup(
         &[
             0xCE, 0x05, 0x00, // LDX #$0500
-            0xA6, 0x03,       // LDAA 3,X
+            0xA6, 0x03, // LDAA 3,X
         ],
         0x0400,
     );
@@ -631,8 +631,8 @@ fn sta_indexed() {
     let (mut cpu, mut mem) = setup(
         &[
             0xCE, 0x05, 0x00, // LDX #$0500
-            0x86, 0x77,       // LDAA #$77
-            0xA7, 0x05,       // STAA 5,X
+            0x86, 0x77, // LDAA #$77
+            0xA7, 0x05, // STAA 5,X
         ],
         0x0400,
     );
@@ -658,7 +658,7 @@ fn lda_extended() {
 fn cmpa_extended() {
     let (mut cpu, mut mem) = setup(
         &[
-            0x86, 0x42,       // LDAA #$42
+            0x86, 0x42, // LDAA #$42
             0xB1, 0x04, 0x10, // CMPA $0410
         ],
         0x0400,
@@ -764,11 +764,11 @@ fn illegal_opcode_sets_flag_but_execution_continues() {
 fn counting_loop() {
     // CLRB; loop: INCB; CMPB #10; BNE loop; SWI
     let program: &[u8] = &[
-        0x5F,       // CLRB
-        0x5C,       // INCB
+        0x5F, // CLRB
+        0x5C, // INCB
         0xC1, 0x0A, // CMPB #10
         0x26, 0xFB, // BNE -5 (back to INCB)
-        0x3F,       // SWI (halt-like)
+        0x3F, // SWI (halt-like)
     ];
     let (mut cpu, mut mem) = setup(program, 0x0400);
     cpu.registers_mut().s = 0x8000;
@@ -809,7 +809,10 @@ fn irq_line_stays_asserted_after_handler_entry() {
     // Step 1: takes IRQ, jumps to handler
     cpu.step(&mut mem);
     assert_eq!(cpu.registers().pc, 0x0500, "should be in IRQ handler");
-    assert!(cpu.registers().cc.irq_inhibit(), "I bit set by handler entry");
+    assert!(
+        cpu.registers().cc.irq_inhibit(),
+        "I bit set by handler entry"
+    );
 
     // Step 2: RTI — restores saved CC (I=0), returns to 0x0400
     cpu.step(&mut mem);

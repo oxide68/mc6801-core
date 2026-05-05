@@ -40,11 +40,27 @@ impl BusSignals {
     pub const IRQ: Self = Self(0x02);
     /// RESET pin asserted — the host loop should call [`Cpu::reset`](crate::Cpu::reset).
     pub const RESET: Self = Self(0x04);
+    /// Timer Output Compare interrupt (internal 6801 peripheral — `OCF` set and `EOCI` enabled).
+    pub const TIMER_OC: Self = Self(0x08);
+    /// Timer Overflow interrupt (internal 6801 peripheral — `TOF` set and `ETOI` enabled).
+    pub const TIMER_OV: Self = Self(0x10);
+
+    /// All signals that are masked by the I (IRQ inhibit) bit in CC.
+    ///
+    /// Used by WAI and [`Cpu::check_interrupts`](crate::Cpu) to decide whether
+    /// any maskable interrupt is pending.
+    pub const MASKABLE: Self = Self(Self::IRQ.0 | Self::TIMER_OC.0 | Self::TIMER_OV.0);
 
     /// Returns `true` if all bits in `other` are set in `self`.
     #[inline]
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// Returns `true` if any bit in `other` is also set in `self`.
+    #[inline]
+    pub fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
     }
 
     /// Returns `true` if no signals are asserted.
@@ -118,6 +134,8 @@ impl fmt::Debug for BusSignals {
             ("NMI", BusSignals::NMI),
             ("IRQ", BusSignals::IRQ),
             ("RESET", BusSignals::RESET),
+            ("TIMER_OC", BusSignals::TIMER_OC),
+            ("TIMER_OV", BusSignals::TIMER_OV),
         ];
         write!(f, "BusSignals(")?;
         let mut first = true;

@@ -28,6 +28,10 @@ pub const VEC_RESET: u16 = 0xFFFE;
 pub const VEC_NMI: u16 = 0xFFFC;
 pub const VEC_SWI: u16 = 0xFFFA;
 pub const VEC_IRQ: u16 = 0xFFF8;
+pub const VEC_TIMER_IC: u16 = 0xFFF6; // Timer Input Capture
+pub const VEC_TIMER_OC: u16 = 0xFFF4; // Timer Output Compare
+pub const VEC_TIMER_OV: u16 = 0xFFF2; // Timer Overflow
+pub const VEC_SCI: u16 = 0xFFF0; // Serial Communications Interface
 
 // ---------------------------------------------------------------------------
 // CPU state
@@ -146,11 +150,13 @@ impl Cpu {
         if signals.contains(BusSignals::NMI) && !prev.contains(BusSignals::NMI) {
             self.trigger_nmi();
         }
-        // IRQ: level-triggered — mirror current pin state
-        if signals.contains(BusSignals::IRQ) {
-            self.int_lines.insert(BusSignals::IRQ);
-        } else {
-            self.int_lines.remove(BusSignals::IRQ);
+        // All maskable signals (IRQ, TIMER_OC, TIMER_OV): level-triggered, mirror current state.
+        for sig in [BusSignals::IRQ, BusSignals::TIMER_OC, BusSignals::TIMER_OV] {
+            if signals.contains(sig) {
+                self.int_lines.insert(sig);
+            } else {
+                self.int_lines.remove(sig);
+            }
         }
     }
 
@@ -171,7 +177,7 @@ impl Cpu {
         // WAI state: registers already pushed, waiting for a serviceable interrupt.
         if self.wai {
             let serviceable = self.int_lines.contains(BusSignals::NMI)
-                || (self.int_lines.contains(BusSignals::IRQ) && !self.reg.cc.irq_inhibit());
+                || (!self.reg.cc.irq_inhibit() && self.int_lines.intersects(BusSignals::MASKABLE));
             if !serviceable {
                 self.cycles += 1;
                 return 1;
@@ -220,16 +226,36 @@ impl Cpu {
             return true;
         }
 
-        // IRQ (level-triggered): do NOT clear — only the peripheral de-asserts it.
-        if self.int_lines.contains(BusSignals::IRQ) && !self.reg.cc.irq_inhibit() {
-            if !self.wai {
-                self.push_entire_state(mem);
-            }
-            self.wai = false;
-            self.reg.cc.set_irq_inhibit(true);
-            self.reg.pc = mem.read_word(VEC_IRQ);
-            self.cycles += 12;
-            return true;
+        // All remaining interrupts are masked by the I bit.
+        if self.reg.cc.irq_inhibit() {
+            return false;
+        }
+
+        // Helper: take a maskable interrupt (level-triggered — do NOT clear from int_lines).
+        macro_rules! take_maskable {
+            ($vec:expr) => {{
+                if !self.wai {
+                    self.push_entire_state(mem);
+                }
+                self.wai = false;
+                self.reg.cc.set_irq_inhibit(true);
+                self.reg.pc = mem.read_word($vec);
+                self.cycles += 12;
+                return true;
+            }};
+        }
+
+        // External IRQ (priority 1).
+        if self.int_lines.contains(BusSignals::IRQ) {
+            take_maskable!(VEC_IRQ);
+        }
+        // Timer Output Compare (priority 2).
+        if self.int_lines.contains(BusSignals::TIMER_OC) {
+            take_maskable!(VEC_TIMER_OC);
+        }
+        // Timer Overflow (priority 3).
+        if self.int_lines.contains(BusSignals::TIMER_OV) {
+            take_maskable!(VEC_TIMER_OV);
         }
 
         false
