@@ -1,0 +1,14 @@
+[package]
+name = "mc6801-core"
+description = "Motorola 6801 CPU emulator core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+keywords = ["6801", "mc6801", "emulator", "motorola"]
+categories = ["emulators", "embedded"]
+readme = "README.md"
+include = ["/src", "/tests"]
+
+[lib]
+name = "mc6801_core"
+path = "src/lib.rs"
