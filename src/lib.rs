@@ -56,7 +56,10 @@ pub mod memory;
 pub mod peripheral;
 pub mod registers;
 
-pub use cpu::{Cpu, instruction_cycles};
+pub use cpu::{
+    Cpu, VEC_IRQ, VEC_NMI, VEC_RESET, VEC_SCI, VEC_SWI, VEC_TIMER_IC, VEC_TIMER_OC, VEC_TIMER_OV,
+    instruction_cycles,
+};
 pub use internal::InternalPeripheral;
 pub use memory::Memory;
 pub use peripheral::{BusSignals, Clocked};
