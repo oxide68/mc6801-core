@@ -299,15 +299,10 @@ impl InternalPeripheral {
             }
             // OCR low byte
             0x0C => self.ocr = (self.ocr & 0xFF00) | val as u16,
-            // ICR (read-only) — ignore writes
-            0x0D | 0x0E => {}
+            // ICR and RDR (read-only) — ignore writes
+            0x0D | 0x0E | 0x12 => {}
             // P3CSR, RMCR, TRCSR, TDR, RCR (stubbed)
-            0x0F..=0x14 => {
-                if reg != 0x12 {
-                    // RDR (0x12) is read-only
-                    self.regs[reg as usize] = val;
-                }
-            }
+            0x0F..=0x11 | 0x13..=0x14 => self.regs[reg as usize] = val,
             // Reserved — ignore
             _ => {}
         }

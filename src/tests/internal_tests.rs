@@ -134,7 +134,7 @@ fn frc_increments_on_tick() {
 #[test]
 fn frc_high_low_bytes_readable() {
     let mut p = fresh();
-    p.tick(0x0123); // FRC = 0x0123
+    let _ = p.tick(0x0123); // FRC = 0x0123
     assert_eq!(p.read(0x0009), 0x01); // FRCH
     assert_eq!(p.read(0x000A), 0x23); // FRCL
 }
@@ -178,7 +178,7 @@ fn ocf_set_when_frc_equals_ocr() {
     // Set OCR = 5; FRC starts at 0, so OCF fires after 5 ticks.
     p.write(0x000B, 0x00);
     p.write(0x000C, 0x05);
-    p.tick(5); // FRC: 0→5, matches OCR=5 on last tick
+    let _ = p.tick(5); // FRC: 0→5, matches OCR=5 on last tick
     assert_eq!(p.tcsr() & 0x40, 0x40, "OCF should be set");
 }
 
@@ -197,7 +197,7 @@ fn ocf_cleared_by_two_step_sequence() {
     // Set OCR = 3, tick to match
     p.write(0x000B, 0x00);
     p.write(0x000C, 0x03);
-    p.tick(3); // OCF set
+    let _ = p.tick(3); // OCF set
     assert_eq!(p.tcsr() & 0x40, 0x40);
 
     // Step 1: read TCSR while OCF=1
@@ -215,7 +215,7 @@ fn ocf_not_cleared_without_prior_tcsr_read() {
     let mut p = fresh();
     p.write(0x000B, 0x00);
     p.write(0x000C, 0x02);
-    p.tick(2); // OCF set
+    let _ = p.tick(2); // OCF set
     // Write OCR high without reading TCSR first — should NOT clear OCF
     p.write(0x000B, 0x00);
     assert_eq!(p.tcsr() & 0x40, 0x40, "OCF should still be set");
@@ -228,8 +228,8 @@ fn ocf_not_cleared_without_prior_tcsr_read() {
 #[test]
 fn tof_set_on_frc_wrap() {
     let mut p = fresh();
-    p.tick(0xFFFF); // FRC = 0xFFFF
-    p.tick(1); // FRC wraps to 0x0000 → TOF set
+    let _ = p.tick(0xFFFF); // FRC = 0xFFFF
+    let _ = p.tick(1); // FRC wraps to 0x0000 → TOF set
     assert_eq!(p.tcsr() & 0x20, 0x20, "TOF should be set");
     assert_eq!(p.frc(), 0x0000);
 }
@@ -237,7 +237,7 @@ fn tof_set_on_frc_wrap() {
 #[test]
 fn tof_cleared_by_two_step_sequence() {
     let mut p = fresh();
-    p.tick(0x10000); // wrap once
+    let _ = p.tick(0x10000); // wrap once
     assert_eq!(p.tcsr() & 0x20, 0x20);
 
     // Step 1: read TCSR while TOF=1
@@ -304,7 +304,7 @@ fn timer_oc_signal_fires_when_eoci_set() {
 fn timer_ov_signal_requires_etoi() {
     let mut p = fresh();
     // No ETOI set
-    p.tick(0x10000); // wrap
+    let _ = p.tick(0x10000); // wrap
     let signals = p.tick(0); // check signals without advancing
     assert!(!signals.contains(BusSignals::TIMER_OV));
 }
@@ -326,7 +326,7 @@ fn timer_oc_stays_asserted_until_flag_cleared() {
     p.write(0x0008, 0x08); // EOCI
     p.write(0x000B, 0x00);
     p.write(0x000C, 0x03);
-    p.tick(3); // OCF set
+    let _ = p.tick(3); // OCF set
     // Signal should still be asserted on subsequent ticks (level-triggered)
     let s1 = p.tick(1);
     let s2 = p.tick(1);
