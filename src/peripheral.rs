@@ -192,13 +192,17 @@ impl fmt::Debug for BusSignals {
 ///
 ///     loop {
 ///         let cycles = cpu.step(system);
+///         if cycles == 0 {
+///             break;
+///         }
 ///         cpu.apply_signals(system.tick(cycles));
 ///     }
 /// }
 /// ```
 ///
-/// This loop keeps peripherals ticking during halt. For a board-wide reset,
-/// restore peripheral and memory state before the reset vector fetch.
+/// A board that keeps peripherals running during a CPU halt must advance
+/// device time and continue sampling pins. For a board-wide reset, restore
+/// peripheral and memory state before the reset vector fetch.
 ///
 /// The default implementation is a no-op returning all signals inactive,
 /// suitable for simple test systems with no peripherals.

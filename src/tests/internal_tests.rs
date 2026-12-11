@@ -59,6 +59,38 @@ fn ram_initialises_to_zero() {
     }
 }
 
+#[test]
+fn reset_restores_timer_and_control_state_and_preserves_ram() {
+    let mut p = fresh();
+    p.write(0x0080, 0xA5);
+    p.write(0x00FF, 0x5A);
+    p.write(0x0000, 0xFF); // P1DDR
+    p.write(0x0002, 0xA7); // P1DR
+    p.write(0x0011, 0xFF); // TRCSR
+    p.write(0x000C, 0xFE); // OCR = 0xFFFE
+    p.write(0x0008, 0x18); // Enable both timer interrupts.
+    let both = BusSignals::TIMER_OC | BusSignals::TIMER_OV;
+    assert_eq!(p.tick(0x10001), both);
+    assert_eq!(p.read(0x0008), 0x78); // Arm both flag-clear sequences.
+
+    p.reset();
+    assert_eq!(p.frc(), 0);
+    assert_eq!(p.ocr(), 0xFFFF);
+    assert_eq!(p.tcsr(), 0);
+    assert_eq!(p.tick(0), BusSignals::EMPTY);
+    assert_eq!(p.peek(0x0080), 0xA5);
+    assert_eq!(p.peek(0x00FF), 0x5A);
+    assert_eq!(p.peek(0x0000), 0);
+    assert_eq!(p.peek(0x0002), 0xA7);
+    assert_eq!(p.peek(0x0011), 0x20);
+
+    p.write(0x0008, 0x18);
+    assert_eq!(p.tick(0x10000), both);
+    p.write(0x000B, 0xFF);
+    let _ = p.read(0x0009);
+    assert_eq!(p.tick(0), both); // Neither timer flag was armed for clearing.
+}
+
 // ---------------------------------------------------------------------------
 // Port register stubs
 // ---------------------------------------------------------------------------

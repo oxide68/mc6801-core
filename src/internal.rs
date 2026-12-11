@@ -75,6 +75,9 @@
 //! cpu.apply_signals(cpu_signals | int_signals);
 //! ```
 //!
+//! For a board-wide reset, call [`InternalPeripheral::reset`] before the
+//! CPU fetches its reset vector.
+//!
 //! ## Implemented registers
 //!
 //! +-------------+--------+-----------------------------------------------+
@@ -177,16 +180,31 @@ impl InternalPeripheral {
     /// `FRC` starts at `0`, `OCR` at `0xFFFF` (so no spurious early compare
     /// match), and `TCSR` at `0` (all interrupts disabled).
     pub fn new() -> Self {
-        Self {
+        let mut peripheral = Self {
             ram: [0; 128],
             regs: [0; 32],
             frc: 0,
-            ocr: 0xFFFF,
+            ocr: 0,
             icr: 0,
             tcsr: 0,
             ocf_read: false,
             tof_read: false,
-        }
+        };
+        peripheral.reset();
+        peripheral
+    }
+
+    /// Reset the timer and modeled I/O control state while preserving internal RAM.
+    /// Call this before releasing a board-wide RESET.
+    pub fn reset(&mut self) {
+        self.frc = 0;
+        self.ocr = 0xFFFF;
+        self.tcsr = 0;
+        self.ocf_read = false;
+        self.tof_read = false;
+
+        self.regs[0x00..=0x01].fill(0); // Port data direction registers.
+        self.regs[0x0F..=0x12].copy_from_slice(&[0, 0, 0x20, 0]); // P3CSR, RMCR, TRCSR, RDR.
     }
 
     /// Returns `true` if this peripheral owns `addr`.
@@ -324,7 +342,7 @@ impl Default for InternalPeripheral {
 
 impl Clocked for InternalPeripheral {
     /// Advance the Free-Running Counter by `cycles` ticks and return any
-    /// pending timer interrupt signals.
+    /// pending timer interrupt signals. Passing zero only samples the signals.
     ///
     /// Sets `OCF` when `FRC` reaches `OCR`, and `TOF` when `FRC` wraps from
     /// `0xFFFF` to `0x0000`.  Asserts [`BusSignals::TIMER_OC`] if `OCF` and
@@ -341,7 +359,7 @@ impl Clocked for InternalPeripheral {
             }
         }
 
-        let mut signals = BusSignals::default();
+        let mut signals = BusSignals::EMPTY;
         if self.tcsr & TCSR_OCF != 0 && self.tcsr & TCSR_EOCI != 0 {
             signals |= BusSignals::TIMER_OC;
         }

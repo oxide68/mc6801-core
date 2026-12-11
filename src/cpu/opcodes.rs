@@ -450,57 +450,39 @@ impl Cpu {
             // =================================================================
             0x60 => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::neg8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::neg8);
             } // NEG idx
             0x63 => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::com8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::com8);
             } // COM idx
             0x64 => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::lsr8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::lsr8);
             } // LSR idx
             0x66 => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::ror8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::ror8);
             } // ROR idx
             0x67 => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::asr8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::asr8);
             } // ASR idx
             0x68 => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::asl8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::asl8);
             } // ASL idx
             0x69 => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::rol8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::rol8);
             } // ROL idx
             0x6A => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::dec8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::dec8);
             } // DEC idx
             0x6C => {
                 let ea = self.addr_indexed(mem);
-                let v = mem.read(ea);
-                let r = alu::inc8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::inc8);
             } // INC idx
             0x6D => {
                 let ea = self.addr_indexed(mem);
@@ -522,57 +504,39 @@ impl Cpu {
             // =================================================================
             0x70 => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::neg8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::neg8);
             } // NEG ext
             0x73 => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::com8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::com8);
             } // COM ext
             0x74 => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::lsr8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::lsr8);
             } // LSR ext
             0x76 => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::ror8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::ror8);
             } // ROR ext
             0x77 => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::asr8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::asr8);
             } // ASR ext
             0x78 => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::asl8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::asl8);
             } // ASL ext
             0x79 => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::rol8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::rol8);
             } // ROL ext
             0x7A => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::dec8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::dec8);
             } // DEC ext
             0x7C => {
                 let ea = self.addr_extended(mem);
-                let v = mem.read(ea);
-                let r = alu::inc8(v, &mut self.reg.cc);
-                mem.write(ea, r);
+                rmw8(mem, ea, &mut self.reg.cc, alu::inc8);
             } // INC ext
             0x7D => {
                 let ea = self.addr_extended(mem);
@@ -1298,4 +1262,14 @@ impl Cpu {
             }
         }
     }
+}
+
+fn rmw8(
+    mem: &mut impl Memory,
+    addr: u16,
+    cc: &mut ConditionCodes,
+    op: impl FnOnce(u8, &mut ConditionCodes) -> u8,
+) {
+    let value = mem.read(addr);
+    mem.write(addr, op(value, cc));
 }

@@ -54,13 +54,17 @@ fn cc_bit_values() {
 #[test]
 fn cc_flags_roundtrip() {
     let mut cc = ConditionCodes::new();
+    assert_eq!(cc.to_byte(), 0xC0);
+    assert_eq!(ConditionCodes::default(), cc);
+    assert_eq!(Registers::default().cc, cc);
     cc.set_carry(true);
     cc.set_overflow(true);
     cc.set_zero(true);
     cc.set_negative(true);
     cc.set_irq_inhibit(true);
     cc.set_half_carry(true);
-    assert_eq!(cc.to_byte(), 0x3F);
+    assert_eq!(cc.to_byte(), 0xFF);
+    assert_eq!(ConditionCodes::from_byte(0x3F), cc);
 }
 
 // ---------------------------------------------------------------------------

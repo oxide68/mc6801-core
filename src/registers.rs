@@ -25,6 +25,7 @@ pub(crate) const CC_Z: u8 = 0x04; // Zero
 pub(crate) const CC_N: u8 = 0x08; // Negative
 pub(crate) const CC_I: u8 = 0x10; // IRQ inhibit
 pub(crate) const CC_H: u8 = 0x20; // Half-carry
+const CC_FIXED: u8 = 0xC0; // Bits 7 and 6 read as ones.
 
 /// The 6801 Condition Code register, stored as a packed byte.
 ///
@@ -32,19 +33,19 @@ pub(crate) const CC_H: u8 = 0x20; // Half-carry
 /// memory layout as a `u8`, making it safe to use in `#[repr(C)]` structs
 /// and directly accessible from JIT-emitted code.
 #[repr(transparent)]
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ConditionCodes(pub(crate) u8);
 impl ConditionCodes {
     pub const fn new() -> Self {
-        Self(0)
+        Self::from_byte(0)
     }
 
     pub const fn from_byte(b: u8) -> Self {
-        Self(b)
+        Self(b | CC_FIXED)
     }
 
     pub const fn to_byte(self) -> u8 {
-        self.0
+        self.0 | CC_FIXED
     }
 
     // ---- flag readers ----
@@ -110,6 +111,12 @@ impl ConditionCodes {
     }
 }
 
+impl Default for ConditionCodes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl fmt::Debug for ConditionCodes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
@@ -121,7 +128,7 @@ impl fmt::Display for ConditionCodes {
         write!(
             f,
             "CC({:02X} {}{}{}{}{}{})",
-            self.0,
+            self.to_byte(),
             if self.half_carry() { 'H' } else { '.' },
             if self.irq_inhibit() { 'I' } else { '.' },
             if self.negative() { 'N' } else { '.' },

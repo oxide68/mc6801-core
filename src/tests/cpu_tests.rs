@@ -496,27 +496,28 @@ fn tsx_txs() {
 
 #[test]
 fn tap_tpa() {
-    // Set all CC flags via TPA → A should contain CC; then modify A, TAP → CC updated
+    // TPA exposes the interrupt mask and fixed bits. TAP updates writable flags.
     let (mut cpu, mut mem) = setup(
         &[
             0x0F, // SEI → I=1
             0x07, // TPA → A = CC
             0x16, // TAB (save CC in B)
             0x86, 0x00, // LDAA #$00
-            0x06, // TAP → CC = $00 (I=1 deferred)
-            0x01, // NOP (deferred I update applied here)
+            0x06, // TAP clears the writable flags (I update deferred)
+            0x07, // TPA reads the CCR after the deferred I update
         ],
         0x0400,
     );
     cpu.step(&mut mem); // SEI
     assert!(cpu.registers().cc.irq_inhibit());
     cpu.step(&mut mem); // TPA → A = CC (with I=1 → bit 4 set)
-    assert_eq!(cpu.registers().a & 0x10, 0x10); // I bit in A
+    assert_eq!(cpu.registers().a, 0xD0);
     cpu.step(&mut mem); // TAB (save CC in B)
     cpu.step(&mut mem); // LDAA #$00
-    cpu.step(&mut mem); // TAP → CC = 0x00, but I is deferred
-    // I is still 1 from before TAP until next step consumes deferred value
-    cpu.step(&mut mem); // NOP → deferred I=0 is now applied
+    cpu.step(&mut mem); // TAP
+    assert!(cpu.registers().cc.irq_inhibit());
+    cpu.step(&mut mem); // TPA
+    assert_eq!(cpu.registers().a, 0xC0);
     assert!(!cpu.registers().cc.irq_inhibit());
 }
 
@@ -747,6 +748,7 @@ fn swi_instruction() {
     assert!(cpu.registers().cc.irq_inhibit());
     // push_entire_state pushes 7 bytes (PC=2, X=2, A=1, B=1, CC=1)
     assert_eq!(cpu.registers().s, 0x8000u16.wrapping_sub(7));
+    assert_eq!(mem.peek(0x7FFA), 0xD0); // Stacked CCR includes the fixed bits.
 }
 
 // ===========================================================================
@@ -971,6 +973,10 @@ fn held_reset_idles_and_run_counts_cycles_across_release() {
     cpu.set_halted(true);
     mem.reads.clear();
     mem.writes.clear();
+
+    assert_eq!(cpu.step(&mut mem), 0);
+    assert_eq!(cpu.run(&mut mem, 3), 0);
+    assert_eq!(cpu.cycles(), 9);
 
     let signals = BusSignals::NMI | BusSignals::TIMER_OC;
     cpu.apply_signals(signals | BusSignals::RESET);

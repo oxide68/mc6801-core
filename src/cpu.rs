@@ -71,7 +71,7 @@ pub struct Cpu {
 }
 
 impl Cpu {
-    /// Create a new CPU with all state zeroed.
+    /// Create a new CPU with the registers and execution state initialized.
     pub fn new() -> Self {
         Self {
             reg: Registers::new(),
@@ -156,19 +156,22 @@ impl Cpu {
     ///
     /// [`Self::step`] gives RESET priority over interrupts and halt. Reset the
     /// memory map and peripherals separately if emulating a board-wide reset.
+    #[inline]
     pub fn apply_signals(&mut self, signals: BusSignals) {
-        if signals.contains(BusSignals::NMI) && !self.input_pins.contains(BusSignals::NMI) {
-            self.trigger_nmi();
+        if signals != self.input_pins {
+            if signals.contains(BusSignals::NMI) && !self.input_pins.contains(BusSignals::NMI) {
+                self.trigger_nmi();
+            }
+            self.reset_pending |= signals.contains(BusSignals::RESET);
+            self.input_pins = signals;
         }
-        self.reset_pending |= signals.contains(BusSignals::RESET);
-        self.input_pins = signals;
     }
 
     /// Execute a single instruction, service an interrupt, or advance reset.
     ///
     /// A step idles for one cycle while RESET is held or WAI is waiting.
     /// When RESET is released, the two vector reads start a new cycle count.
-    /// A halted CPU without a pending reset returns 1 without advancing the counter.
+    /// A halted CPU without a pending reset returns zero.
     pub fn step(&mut self, mem: &mut impl Memory) -> u64 {
         if self.reset_pending {
             if self.input_pins.contains(BusSignals::RESET) {
@@ -180,7 +183,7 @@ impl Cpu {
             return RESET_VECTOR_CYCLES;
         }
         if self.halted {
-            return 1;
+            return 0;
         }
 
         // Consume the deferred TAP I-bit update (applied at start of next step).
@@ -213,8 +216,12 @@ impl Cpu {
     /// emulating a system with clocked devices.
     pub fn run(&mut self, mem: &mut impl Memory, cycle_budget: u64) -> u64 {
         let mut elapsed = 0u64;
-        while elapsed < cycle_budget && (!self.halted || self.reset_pending) {
-            elapsed = elapsed.saturating_add(self.step(mem));
+        while elapsed < cycle_budget {
+            let cycles = self.step(mem);
+            if cycles == 0 {
+                break;
+            }
+            elapsed = elapsed.saturating_add(cycles);
         }
         elapsed
     }
