@@ -14,16 +14,25 @@
 
 //! Integration tests for the CPU — load short programs and verify behavior.
 
-use crate::{BusSignals, Cpu, Memory};
+extern crate std;
+
+use self::std::vec::Vec;
+use crate::{BusSignals, Cpu, Memory, VEC_IRQ, VEC_NMI, VEC_RESET, VEC_TIMER_OC, VEC_TIMER_OV};
 
 /// Simple 64KB flat RAM mem for testing.
 struct TestMem {
     mem: [u8; 65536],
+    reads: Vec<u16>,
+    writes: Vec<(u16, u8)>,
 }
 
 impl TestMem {
     fn new() -> Self {
-        Self { mem: [0u8; 65536] }
+        Self {
+            mem: [0; 65536],
+            reads: Vec::new(),
+            writes: Vec::new(),
+        }
     }
 
     fn set_reset_vector(&mut self, addr: u16) {
@@ -39,9 +48,15 @@ impl TestMem {
 
 impl Memory for TestMem {
     fn read(&mut self, addr: u16) -> u8 {
+        self.reads.push(addr);
+        self.peek(addr)
+    }
+    fn peek(&self, addr: u16) -> u8 {
         self.mem[addr as usize]
     }
+
     fn write(&mut self, addr: u16, val: u8) {
+        self.writes.push((addr, val));
         self.mem[addr as usize] = val;
     }
 }
@@ -857,30 +872,69 @@ fn set_irq_false_de_asserts_line() {
 }
 
 #[test]
-fn wai_idles_until_irq() {
-    // WAI: pushes state, does NOT change I, waits for interrupt
-    let (mut cpu, mut mem) = setup(&[0x3E], 0x0400);
-    cpu.registers_mut().s = 0x0C00;
-    cpu.registers_mut().cc.set_irq_inhibit(false); // IRQ unmasked
-    mem.mem[0xFFF8] = 0x05;
-    mem.mem[0xFFF9] = 0x00;
-    mem.mem[0x0500] = 0x3B; // RTI
+fn wai_wakes_in_three_cycles_without_stacking_again() {
+    for (signal, vector) in [
+        (BusSignals::NMI, VEC_NMI),
+        (BusSignals::IRQ, VEC_IRQ),
+        (BusSignals::TIMER_OC, VEC_TIMER_OC),
+        (BusSignals::TIMER_OV, VEC_TIMER_OV),
+    ] {
+        let (mut cpu, mut mem) = setup(&[0x3E], 0x0400); // WAI
+        let regs = cpu.registers_mut();
+        regs.s = 0x0C00;
+        regs.x = 0x1234;
+        regs.a = 0x56;
+        regs.b = 0x78;
+        regs.cc.set_irq_inhibit(signal == BusSignals::NMI);
+        let saved_cc = regs.cc;
+        mem.write_bytes(vector, &[0x05, 0x00]);
+        mem.mem[0x0500] = 0x3B; // RTI
 
-    let cyc = cpu.step(&mut mem); // WAI: pushes state, sets wai=true
-    assert!(cyc > 1, "WAI should take several cycles");
-    let pc_after_wai = cpu.registers().pc;
+        assert_eq!(cpu.step(&mut mem), 9);
+        assert_eq!(cpu.registers().s, 0x0BF9);
+        assert_eq!(mem.writes.len(), 7);
 
-    // No interrupt: subsequent steps should idle (1 cycle each)
-    for _ in 0..3 {
-        let c = cpu.step(&mut mem);
-        assert_eq!(c, 1, "WAI should idle with 1 cycle while waiting");
-        assert_eq!(cpu.registers().pc, pc_after_wai, "PC must not advance");
+        if signal == BusSignals::NMI {
+            cpu.apply_signals(BusSignals::MASKABLE); // I is set.
+        }
+        for _ in 0..3 {
+            assert_eq!(cpu.step(&mut mem), 1);
+            assert_eq!(cpu.registers().pc, 0x0401);
+        }
+
+        cpu.apply_signals(signal);
+        assert_eq!(cpu.step(&mut mem), 3);
+        assert_eq!(cpu.cycles(), 15);
+        assert_eq!(cpu.registers().pc, 0x0500);
+        assert_eq!(cpu.registers().s, 0x0BF9);
+        assert_eq!(mem.writes.len(), 7);
+
+        cpu.apply_signals(BusSignals::EMPTY);
+        cpu.step(&mut mem); // RTI
+        let regs = cpu.registers();
+        assert_eq!(regs.pc, 0x0401);
+        assert_eq!(regs.s, 0x0C00);
+        assert_eq!(regs.x, 0x1234);
+        assert_eq!(regs.a, 0x56);
+        assert_eq!(regs.b, 0x78);
+        assert_eq!(regs.cc, saved_cc);
     }
+}
 
-    // Assert IRQ → wakes and enters handler
-    cpu.set_irq(true);
+#[test]
+fn push_word_writes_low_byte_first_across_stack_wrap() {
+    let (mut cpu, mut mem) = setup(&[0x3C, 0x38], 0x0400); // PSHX, PULX
+    cpu.registers_mut().s = 0;
+    cpu.registers_mut().x = 0x1234;
+
     cpu.step(&mut mem);
-    assert_eq!(cpu.registers().pc, 0x0500, "WAI should wake on IRQ");
+    assert_eq!(mem.writes, [(0, 0x34), (0xFFFF, 0x12)]);
+    assert_eq!(cpu.registers().s, 0xFFFE);
+
+    cpu.registers_mut().x = 0;
+    cpu.step(&mut mem);
+    assert_eq!(cpu.registers().x, 0x1234);
+    assert_eq!(cpu.registers().s, 0);
 }
 
 #[test]
@@ -893,16 +947,61 @@ fn apply_signals_nmi_edge_detection() {
     mem.mem[0xFFFD] = 0x00;
     mem.mem[0x0500] = 0x3B; // RTI
 
-    // Rising edge: prev=0, cur=NMI
-    cpu.apply_signals(BusSignals::NMI, BusSignals::default());
+    cpu.apply_signals(BusSignals::NMI);
     cpu.step(&mut mem); // takes NMI
     assert_eq!(cpu.registers().pc, 0x0500);
 
     cpu.step(&mut mem); // RTI
     assert_eq!(cpu.registers().pc, 0x0400);
 
-    // NMI held (no new edge): apply_signals with same prev and cur
-    cpu.apply_signals(BusSignals::NMI, BusSignals::NMI);
+    cpu.apply_signals(BusSignals::NMI);
     cpu.step(&mut mem); // must NOT re-trigger NMI
     assert_eq!(cpu.registers().pc, 0x0401, "held NMI must not re-trigger");
+
+    cpu.apply_signals(BusSignals::EMPTY);
+    cpu.apply_signals(BusSignals::NMI);
+    assert_eq!(cpu.step(&mut mem), 12);
+    assert_eq!(cpu.registers().pc, 0x0500);
+}
+
+#[test]
+fn held_reset_idles_and_run_counts_cycles_across_release() {
+    let (mut cpu, mut mem) = setup(&[0x3E], 0x0400); // WAI
+    cpu.step(&mut mem);
+    cpu.set_halted(true);
+    mem.reads.clear();
+    mem.writes.clear();
+
+    let signals = BusSignals::NMI | BusSignals::TIMER_OC;
+    cpu.apply_signals(signals | BusSignals::RESET);
+    assert_eq!(cpu.run(&mut mem, 3), 3);
+    assert_eq!(cpu.cycles(), 12);
+    assert_eq!(cpu.registers().pc, 0x0401);
+    assert!(mem.reads.is_empty());
+    assert!(mem.writes.is_empty());
+
+    mem.set_reset_vector(0x0500);
+    mem.write_bytes(0x0500, &[0x01, 0x01]); // NOP, NOP
+    mem.write_bytes(VEC_TIMER_OC, &[0x06, 0x00]);
+    cpu.apply_signals(signals);
+    assert_eq!(cpu.run(&mut mem, 4), 4); // Reset vector and first NOP
+    assert_eq!(cpu.cycles(), 4);
+    assert_eq!(mem.reads, [VEC_RESET, VEC_RESET + 1, 0x0500]);
+    assert!(mem.writes.is_empty());
+    assert_eq!(cpu.registers().pc, 0x0501);
+    assert!(!cpu.halted());
+    assert!(cpu.registers().cc.irq_inhibit());
+
+    cpu.registers_mut().cc.set_irq_inhibit(false);
+    assert_eq!(cpu.step(&mut mem), 12);
+    assert_eq!(cpu.registers().pc, 0x0600); // Held timer interrupt survives reset.
+}
+
+#[test]
+fn reset_pulse_between_steps_is_latched() {
+    let (mut cpu, mut mem) = setup(&[0x01], 0x0400);
+    cpu.apply_signals(BusSignals::RESET);
+    cpu.apply_signals(BusSignals::EMPTY);
+    assert_eq!(cpu.step(&mut mem), 2);
+    assert_eq!(cpu.registers().pc, 0x0400);
 }

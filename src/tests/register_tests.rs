@@ -15,7 +15,7 @@
 //! Unit tests for the CPU registers.
 
 use crate::registers::{ConditionCodes, Registers};
-use std::mem;
+use core::mem;
 
 // Field offsets into the `#[repr(C)]` Registers struct (JIT/FFI contract).
 const OFF_A: usize = 0;

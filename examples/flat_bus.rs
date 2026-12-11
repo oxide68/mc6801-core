@@ -38,6 +38,10 @@ impl Memory for FlatMem {
         self.mem[addr as usize]
     }
 
+    fn peek(&self, addr: u16) -> u8 {
+        self.mem[addr as usize]
+    }
+
     fn write(&mut self, addr: u16, val: u8) {
         self.mem[addr as usize] = val;
     }

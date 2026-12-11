@@ -12,6 +12,8 @@
 //   See the License for the specific language governing permissions and
 //   limitations under the License.
 
+use core::fmt;
+
 use crate::memory::Memory;
 use crate::peripheral::BusSignals;
 use crate::registers::Registers;
@@ -33,6 +35,8 @@ pub const VEC_TIMER_OC: u16 = 0xFFF4; // Timer Output Compare
 pub const VEC_TIMER_OV: u16 = 0xFFF2; // Timer Overflow
 pub const VEC_SCI: u16 = 0xFFF0; // Serial Communications Interface
 
+const RESET_VECTOR_CYCLES: u64 = 2;
+
 // ---------------------------------------------------------------------------
 // CPU state
 // ---------------------------------------------------------------------------
@@ -50,11 +54,12 @@ pub struct Cpu {
     illegal: bool,
 
     // ---- interrupt state ----
-    /// Pending interrupt lines: `BusSignals::NMI | BusSignals::IRQ`.
-    ///
-    /// `NMI` is an edge latch (set externally, cleared when serviced).
-    /// `IRQ` mirrors the physical pin level.
-    int_lines: BusSignals,
+    /// Last sampled input levels, also updated by the direct IRQ setter.
+    input_pins: BusSignals,
+    /// NMI edge latch, cleared when serviced or reset.
+    nmi_pending: bool,
+    /// RESET was sampled and the vector still needs to be fetched on release.
+    reset_pending: bool,
     /// WAI: entire state already pushed, waiting for a serviceable interrupt.
     wai: bool,
     /// Pending real I-bit value after TAP instruction.
@@ -73,13 +78,18 @@ impl Cpu {
             cycles: 0,
             halted: false,
             illegal: false,
-            int_lines: BusSignals::default(),
+            input_pins: BusSignals::EMPTY,
+            nmi_pending: false,
+            reset_pending: false,
             wai: false,
             itmp: None,
         }
     }
 
-    /// Hardware reset: read PC from reset vector, set I, clear state.
+    /// Immediately fetch the reset vector, set I, and zero the cycle counter.
+    ///
+    /// Sampled input levels are preserved. If RESET is held, subsequent steps
+    /// idle until it is released and then fetch the vector again.
     pub fn reset(&mut self, mem: &mut impl Memory) {
         self.reg = Registers::new();
         self.reg.cc.set_irq_inhibit(true);
@@ -87,7 +97,8 @@ impl Cpu {
         self.cycles = 0;
         self.halted = false;
         self.illegal = false;
-        self.int_lines = BusSignals::default();
+        self.nmi_pending = false;
+        self.reset_pending = self.input_pins.contains(BusSignals::RESET);
         self.wai = false;
         self.itmp = None;
     }
@@ -130,39 +141,44 @@ impl Cpu {
     /// Assert or de-assert the IRQ line (level-triggered).
     pub fn set_irq(&mut self, active: bool) {
         if active {
-            self.int_lines.insert(BusSignals::IRQ);
+            self.input_pins.insert(BusSignals::IRQ);
         } else {
-            self.int_lines.remove(BusSignals::IRQ);
+            self.input_pins.remove(BusSignals::IRQ);
         }
     }
 
     /// Trigger an NMI (edge-triggered).
     pub fn trigger_nmi(&mut self) {
-        self.int_lines.insert(BusSignals::NMI);
+        self.nmi_pending = true;
     }
 
-    /// Apply a snapshot of bus signals to the CPU, handling NMI edge detection.
+    /// Apply a complete snapshot of bus signals. NMI latches on a rising edge.
     ///
-    /// Call this from the host loop whenever [`BusSignals`] change. Passing the
-    /// previous snapshot allows the CPU to detect the NMI rising edge internally.
-    pub fn apply_signals(&mut self, signals: BusSignals, prev: BusSignals) {
-        // NMI: edge-triggered — latch on rising edge only
-        if signals.contains(BusSignals::NMI) && !prev.contains(BusSignals::NMI) {
+    /// [`Self::step`] gives RESET priority over interrupts and halt. Reset the
+    /// memory map and peripherals separately if emulating a board-wide reset.
+    pub fn apply_signals(&mut self, signals: BusSignals) {
+        if signals.contains(BusSignals::NMI) && !self.input_pins.contains(BusSignals::NMI) {
             self.trigger_nmi();
         }
-        // All maskable signals (IRQ, TIMER_OC, TIMER_OV): level-triggered, mirror current state.
-        for sig in [BusSignals::IRQ, BusSignals::TIMER_OC, BusSignals::TIMER_OV] {
-            if signals.contains(sig) {
-                self.int_lines.insert(sig);
-            } else {
-                self.int_lines.remove(sig);
-            }
-        }
+        self.reset_pending |= signals.contains(BusSignals::RESET);
+        self.input_pins = signals;
     }
 
-    /// Execute a single instruction (or handle a pending interrupt).
-    /// Returns the number of cycles consumed, or 1 if the CPU is halted/WAI.
+    /// Execute a single instruction, service an interrupt, or advance reset.
+    ///
+    /// A step idles for one cycle while RESET is held or WAI is waiting.
+    /// When RESET is released, the two vector reads start a new cycle count.
+    /// A halted CPU without a pending reset returns 1 without advancing the counter.
     pub fn step(&mut self, mem: &mut impl Memory) -> u64 {
+        if self.reset_pending {
+            if self.input_pins.contains(BusSignals::RESET) {
+                self.cycles += 1;
+                return 1;
+            }
+            self.reset(mem);
+            self.cycles = RESET_VECTOR_CYCLES;
+            return RESET_VECTOR_CYCLES;
+        }
         if self.halted {
             return 1;
         }
@@ -174,19 +190,13 @@ impl Cpu {
 
         let start_cycles = self.cycles;
 
-        // WAI state: registers already pushed, waiting for a serviceable interrupt.
-        if self.wai {
-            let serviceable = self.int_lines.contains(BusSignals::NMI)
-                || (!self.reg.cc.irq_inhibit() && self.int_lines.intersects(BusSignals::MASKABLE));
-            if !serviceable {
-                self.cycles += 1;
-                return 1;
-            }
-        }
-
-        // Check pending interrupts (priority: NMI > IRQ)
         if self.check_interrupts(mem) {
             return self.cycles - start_cycles;
+        }
+
+        if self.wai {
+            self.cycles += 1;
+            return 1;
         }
 
         // Fetch and execute one instruction
@@ -196,69 +206,48 @@ impl Cpu {
         self.cycles - start_cycles
     }
 
-    /// Run until at least `cycle_budget` cycles have been consumed.
+    /// Run until at least `cycle_budget` cycles have been consumed or the CPU
+    /// halts with no reset pending. Returns elapsed cycles across any reset.
+    ///
+    /// Drive peripherals and sample pins between individual steps when
+    /// emulating a system with clocked devices.
     pub fn run(&mut self, mem: &mut impl Memory, cycle_budget: u64) -> u64 {
-        let start_cycles = self.cycles;
-        let target = self.cycles + cycle_budget;
-        while self.cycles < target && !self.halted {
-            self.step(mem);
+        let mut elapsed = 0u64;
+        while elapsed < cycle_budget && (!self.halted || self.reset_pending) {
+            elapsed = elapsed.saturating_add(self.step(mem));
         }
-        self.cycles - start_cycles
+        elapsed
     }
 
     // ---- interrupt logic ----
 
     fn check_interrupts(&mut self, mem: &mut impl Memory) -> bool {
-        if self.int_lines.is_empty() {
+        let vector = if self.nmi_pending {
+            self.nmi_pending = false;
+            VEC_NMI
+        } else if self.reg.cc.irq_inhibit() {
             return false;
-        }
+        } else if self.input_pins.contains(BusSignals::IRQ) {
+            VEC_IRQ
+        } else if self.input_pins.contains(BusSignals::TIMER_OC) {
+            VEC_TIMER_OC
+        } else if self.input_pins.contains(BusSignals::TIMER_OV) {
+            VEC_TIMER_OV
+        } else {
+            return false;
+        };
 
-        // NMI (edge-triggered, highest priority): clear the latch on service.
-        if self.int_lines.contains(BusSignals::NMI) {
-            self.int_lines.remove(BusSignals::NMI);
-            if !self.wai {
-                self.push_entire_state(mem);
-            }
+        let cycles = if self.wai {
             self.wai = false;
-            self.reg.cc.set_irq_inhibit(true);
-            self.reg.pc = mem.read_word(VEC_NMI);
-            self.cycles += 12;
-            return true;
-        }
-
-        // All remaining interrupts are masked by the I bit.
-        if self.reg.cc.irq_inhibit() {
-            return false;
-        }
-
-        // Helper: take a maskable interrupt (level-triggered — do NOT clear from int_lines).
-        macro_rules! take_maskable {
-            ($vec:expr) => {{
-                if !self.wai {
-                    self.push_entire_state(mem);
-                }
-                self.wai = false;
-                self.reg.cc.set_irq_inhibit(true);
-                self.reg.pc = mem.read_word($vec);
-                self.cycles += 12;
-                return true;
-            }};
-        }
-
-        // External IRQ (priority 1).
-        if self.int_lines.contains(BusSignals::IRQ) {
-            take_maskable!(VEC_IRQ);
-        }
-        // Timer Output Compare (priority 2).
-        if self.int_lines.contains(BusSignals::TIMER_OC) {
-            take_maskable!(VEC_TIMER_OC);
-        }
-        // Timer Overflow (priority 3).
-        if self.int_lines.contains(BusSignals::TIMER_OV) {
-            take_maskable!(VEC_TIMER_OV);
-        }
-
-        false
+            3
+        } else {
+            self.push_entire_state(mem);
+            12
+        };
+        self.reg.cc.set_irq_inhibit(true);
+        self.reg.pc = mem.read_word(vector);
+        self.cycles += cycles;
+        true
     }
 
     // ---- stack helpers (6800 convention) ----
@@ -267,7 +256,7 @@ impl Cpu {
     //
     //   Push byte:  mem[SP] = val;  SP -= 1
     //   Pull byte:  SP += 1;  val = mem[SP]
-    //   Push word:  write_word(SP-1, val);  SP -= 2  → hi at [SP-1], lo at [SP]
+    //   Push word:  push low byte, then high byte
     //   Pull word:  hi:lo = read_word(SP+1);  SP += 2
 
     /// Push a byte onto the hardware stack.
@@ -278,8 +267,9 @@ impl Cpu {
 
     /// Push a 16-bit word onto the hardware stack (big-endian: hi at lower address).
     pub(super) fn push_word_s(&mut self, mem: &mut impl Memory, val: u16) {
-        mem.write_word(self.reg.s.wrapping_sub(1), val);
-        self.reg.s = self.reg.s.wrapping_sub(2);
+        let [hi, lo] = val.to_be_bytes();
+        self.push_byte_s(mem, lo);
+        self.push_byte_s(mem, hi);
     }
 
     /// Pull a byte from the hardware stack.
@@ -358,5 +348,3 @@ impl fmt::Debug for Cpu {
         write!(f, "{} cyc={}", self.reg, self.cycles)
     }
 }
-
-use std::fmt;

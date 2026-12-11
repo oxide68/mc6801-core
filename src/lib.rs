@@ -12,6 +12,8 @@
 //   See the License for the specific language governing permissions and
 //   limitations under the License.
 
+#![no_std]
+
 //! # mc6801-core
 //!
 //! A Motorola 6801 CPU emulator core.
@@ -20,6 +22,7 @@
 //! implementing the [`Memory`] trait. Peripheral timing and interrupt signals are
 //! handled separately via the [`Clocked`] trait, which is called by the host loop
 //! independently of the CPU.
+//! The core has no dependencies and can run in `no_std` environments.
 //!
 //! ## Example
 //!
@@ -30,6 +33,7 @@
 //!
 //! impl Memory for FlatRam {
 //!     fn read(&mut self, addr: u16) -> u8 { self.0[addr as usize] }
+//!     fn peek(&self, addr: u16) -> u8 { self.0[addr as usize] }
 //!     fn write(&mut self, addr: u16, val: u8) { self.0[addr as usize] = val; }
 //! }
 //!

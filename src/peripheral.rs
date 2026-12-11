@@ -12,8 +12,8 @@
 //   See the License for the specific language governing permissions and
 //   limitations under the License.
 
-use std::fmt;
-use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
+use core::fmt;
+use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
 
 /// Interrupt and control signals returned by [`Clocked::tick`].
 ///
@@ -34,11 +34,13 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, N
 pub struct BusSignals(u8);
 
 impl BusSignals {
+    /// All signals de-asserted.
+    pub const EMPTY: Self = Self(0);
     /// NMI pin state (level).
     pub const NMI: Self = Self(0x01);
     /// IRQ line state (active = asserted, level-triggered).
     pub const IRQ: Self = Self(0x02);
-    /// RESET pin asserted — the host loop should call [`Cpu::reset`](crate::Cpu::reset).
+    /// RESET pin asserted. The CPU fetches the reset vector after release.
     pub const RESET: Self = Self(0x04);
     /// Timer Output Compare interrupt (internal 6801 peripheral — `OCF` set and `EOCI` enabled).
     pub const TIMER_OC: Self = Self(0x08);
@@ -46,10 +48,9 @@ impl BusSignals {
     pub const TIMER_OV: Self = Self(0x10);
 
     /// All signals that are masked by the I (IRQ inhibit) bit in CC.
-    ///
-    /// Used by WAI and [`Cpu::check_interrupts`](crate::Cpu) to decide whether
-    /// any maskable interrupt is pending.
     pub const MASKABLE: Self = Self(Self::IRQ.0 | Self::TIMER_OC.0 | Self::TIMER_OV.0);
+
+    const ALL: Self = Self(Self::NMI.0 | Self::RESET.0 | Self::MASKABLE.0);
 
     /// Returns `true` if all bits in `other` are set in `self`.
     #[inline]
@@ -124,7 +125,7 @@ impl BitXorAssign for BusSignals {
 impl Not for BusSignals {
     type Output = Self;
     fn not(self) -> Self {
-        Self(!self.0)
+        Self(Self::ALL.0 & !self.0)
     }
 }
 
@@ -157,14 +158,11 @@ impl fmt::Debug for BusSignals {
 
 /// Implement this trait for any peripheral that needs to track CPU cycles and
 /// signal interrupts. The host loop calls [`tick`](Clocked::tick) after each CPU
-/// step (or batch of steps), then feeds the returned [`BusSignals`] into the
+/// step, then feeds the returned [`BusSignals`] into the
 /// CPU via [`Cpu::apply_signals`](crate::Cpu::apply_signals).
 ///
-/// Each call to `tick` should return the **current pin state** — the full set of
-/// signals that are asserted right now, not just what changed. The host loop
-/// uses [`BusSignals`] equality to detect changes and only calls `apply_signals`
-/// when something actually transitions, keeping the hot path to a single
-/// comparison.
+/// Each call to `tick` returns the complete current signal state. A call with
+/// zero cycles samples signals without advancing device time.
 ///
 /// The trait is intentionally thin so that implementations can be layered.
 /// A debug or tracing system can wrap an inner `Clocked` implementation, forwarding
@@ -173,7 +171,7 @@ impl fmt::Debug for BusSignals {
 ///
 /// When multiple peripherals share a bus, OR their signals together:
 /// ```ignore
-/// let mut signals = BusSignals::default();
+/// let mut signals = BusSignals::EMPTY;
 /// for p in &mut peripherals {
 ///     signals |= p.tick(cycles);
 /// }
@@ -181,42 +179,44 @@ impl fmt::Debug for BusSignals {
 ///
 /// ## Recommended host loop
 ///
-/// ```ignore
-/// use mc6801_core::{BusSignals, Cpu, Memory};
+/// ```
+/// use mc6801_core::{BusSignals, Clocked, Cpu, Memory};
 ///
-/// let mut prev_signals = BusSignals::default();
-///
-/// loop {
-///     let cycles = cpu.step(&mut mem);
-///     let signals = peripheral.tick(cycles);
-///
-///     // RESET is handled before apply_signals so a held-RESET pin keeps the
-///     // CPU quiescent and is not confused with a regular interrupt transition.
-///     if signals.contains(BusSignals::RESET) {
-///         cpu.reset(&mut mem);
-///         prev_signals = BusSignals::default();
-///         continue;
+/// fn run(cpu: &mut Cpu, system: &mut (impl Memory + Clocked)) {
+///     let mut signals = system.tick(0);
+///     if !signals.contains(BusSignals::RESET) {
+///         cpu.reset(system);
+///         signals = system.tick(0);
 ///     }
+///     cpu.apply_signals(signals);
 ///
-///     // Only call into the CPU when something actually changed on the bus.
-///     if signals != prev_signals {
-///         cpu.apply_signals(signals, prev_signals);
-///         prev_signals = signals;
+///     loop {
+///         let cycles = cpu.step(system);
+///         cpu.apply_signals(system.tick(cycles));
 ///     }
-///
-///     if cpu.halted() { break; }
 /// }
 /// ```
 ///
-/// The `signals != prev_signals` guard means `apply_signals` is called at most
-/// once per transition (rising/falling edge), not every cycle. Signals that
-/// remain asserted (e.g. a peripheral holding IRQ) stay latched inside the CPU
-/// via `int_lines` without any per-cycle overhead.
+/// This loop keeps peripherals ticking during halt. For a board-wide reset,
+/// restore peripheral and memory state before the reset vector fetch.
 ///
 /// The default implementation is a no-op returning all signals inactive,
 /// suitable for simple test systems with no peripherals.
 pub trait Clocked {
     fn tick(&mut self, _cycles: u64) -> BusSignals {
-        BusSignals::default()
+        BusSignals::EMPTY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BusSignals;
+
+    #[test]
+    fn complement_only_inverts_defined_signals() {
+        let all = BusSignals::NMI | BusSignals::RESET | BusSignals::MASKABLE;
+        assert_eq!(BusSignals::default(), BusSignals::EMPTY);
+        assert_eq!(!BusSignals::EMPTY, all);
+        assert_eq!(!all, BusSignals::EMPTY);
     }
 }

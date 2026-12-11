@@ -217,6 +217,27 @@ fn tof_cleared_by_two_step_sequence() {
     assert_eq!(p.tcsr() & 0x20, 0x00, "TOF should be cleared");
 }
 
+#[test]
+fn peek_preserves_timer_flag_clear_sequences() {
+    let mut p = fresh();
+    p.write(0x0008, 0x18); // Enable both timer interrupts.
+    let signals = BusSignals::TIMER_OC | BusSignals::TIMER_OV;
+    assert_eq!(p.tick(0x1_1234), signals);
+
+    assert_eq!(p.peek(0x0008), 0x78);
+    p.write(0x000B, 0);
+    assert_eq!(p.read(0x0009), 0x12);
+    assert_eq!(p.tick(0), signals);
+
+    assert_eq!(p.read(0x0008), 0x78);
+    assert_eq!(p.peek(0x0009), 0x12);
+    assert_eq!(p.tick(0), signals);
+
+    p.write(0x000B, 0);
+    assert_eq!(p.read(0x0009), 0x12);
+    assert_eq!(p.tick(0), BusSignals::EMPTY);
+}
+
 // ---------------------------------------------------------------------------
 // Interrupt signals from tick()
 // ---------------------------------------------------------------------------

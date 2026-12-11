@@ -48,6 +48,13 @@
 //!             self.ext[addr as usize]
 //!         }
 //!     }
+//!     fn peek(&self, addr: u16) -> u8 {
+//!         if InternalPeripheral::owns(addr) {
+//!             self.internal.peek(addr)
+//!         } else {
+//!             self.ext[addr as usize]
+//!         }
+//!     }
 //!     fn write(&mut self, addr: u16, val: u8) {
 //!         if InternalPeripheral::owns(addr) {
 //!             self.internal.write(addr, val)
@@ -65,11 +72,7 @@
 //! ```rust,ignore
 //! let cpu_signals = other_peripheral.tick(cycles);
 //! let int_signals = bus.internal.tick(cycles);
-//! let signals = cpu_signals | int_signals;
-//! if signals != prev_signals {
-//!     cpu.apply_signals(signals, prev_signals);
-//!     prev_signals = signals;
-//! }
+//! cpu.apply_signals(cpu_signals | int_signals);
 //! ```
 //!
 //! ## Implemented registers
@@ -197,7 +200,26 @@ impl InternalPeripheral {
     /// Read a byte.  Only call for addresses where [`owns`](Self::owns) is `true`.
     pub fn read(&mut self, addr: u16) -> u8 {
         match addr {
-            0x0000..=0x001F => self.read_io(addr as u8),
+            // TCSR arms the two-step flag clear sequences.
+            0x0008 => {
+                self.ocf_read |= self.tcsr & TCSR_OCF != 0;
+                self.tof_read |= self.tcsr & TCSR_TOF != 0;
+            }
+            // Reading FRCH completes the TOF clear sequence.
+            0x0009 if self.tof_read => {
+                self.tcsr &= !TCSR_TOF;
+                self.tof_read = false;
+            }
+            _ => {}
+        }
+        self.peek(addr)
+    }
+
+    /// Inspect RAM or an I/O register without triggering read side effects.
+    /// Reserved and unmapped addresses return `0xFF`.
+    pub fn peek(&self, addr: u16) -> u8 {
+        match addr {
+            0x0000..=0x001F => self.peek_io(addr as u8),
             0x0080..=0x00FF => self.ram[(addr - 0x0080) as usize],
             _ => 0xFF,
         }
@@ -214,31 +236,14 @@ impl InternalPeripheral {
 
     // ---- I/O register access -----------------------------------------------
 
-    fn read_io(&mut self, reg: u8) -> u8 {
+    fn peek_io(&self, reg: u8) -> u8 {
         match reg {
             // Port DDR / data registers (stubbed pass-through)
             0x00..=0x05 => self.regs[reg as usize],
             // Reserved
             0x06..=0x07 => 0xFF,
-            // TCSR: reading latches flags for the two-step clear sequences.
-            0x08 => {
-                let val = self.tcsr;
-                if val & TCSR_OCF != 0 {
-                    self.ocf_read = true;
-                }
-                if val & TCSR_TOF != 0 {
-                    self.tof_read = true;
-                }
-                val
-            }
-            // FRC high byte: second step of the TOF clear sequence.
-            0x09 => {
-                if self.tof_read {
-                    self.tcsr &= !TCSR_TOF;
-                    self.tof_read = false;
-                }
-                (self.frc >> 8) as u8
-            }
+            0x08 => self.tcsr,
+            0x09 => (self.frc >> 8) as u8,
             // FRC low byte (read-only)
             0x0A => (self.frc & 0xFF) as u8,
             // OCR (readable)
