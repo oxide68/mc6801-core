@@ -1,18 +1,7 @@
-//   Copyright 2026 Martin Åkesson
-//
-//   Licensed under the Apache License, Version 2.0 (the "License");
-//   you may not use this file except in compliance with the License.
-//   You may obtain a copy of the License at
-//
-//       http://www.apache.org/licenses/LICENSE-2.0
-//
-//   Unless required by applicable law or agreed to in writing, software
-//   distributed under the License is distributed on an "AS IS" BASIS,
-//   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//   See the License for the specific language governing permissions and
-//   limitations under the License.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The oxide68 Contributors
 
-//! Opcode dispatch and cycle tables for the 6801.
+//! Opcode dispatch and cycle tables for the Motorola 6800/6801 family.
 
 // +-----+------+------+------+------+------+------+------+------+------+------+------+------+------+------+------+------+
 // |     |                           | ACC  | ACC  | IND  | EXT  |        ACCA or SP         |         ACCB or X         |
@@ -39,53 +28,87 @@
 // +-----+------+------+------+------+------+------+------+------+------+------+------+------+------+------+------+------+
 
 use crate::alu;
-use crate::cpu::{Cpu, VEC_SWI};
+use crate::cpu::{Cpu, CpuVariant, VEC_SWI};
 use crate::memory::Memory;
 use crate::registers::ConditionCodes;
 
-/// Returns the base cycle count for a 6801 instruction.
+/// Returns the base cycle count for a Motorola MC6801/MC6803 instruction.
 ///
 /// Returns `0` for an empty slice or `1` for an unrecognised opcode.
 pub fn instruction_cycles(bytes: &[u8]) -> u8 {
+    instruction_cycles_for(CpuVariant::Mc6801, bytes)
+}
+
+/// Returns the base cycle count for an instruction on the given [`CpuVariant`].
+///
+/// Returns `0` for an empty slice or `1` for an unrecognised opcode.
+pub fn instruction_cycles_for(variant: CpuVariant, bytes: &[u8]) -> u8 {
     match bytes.first().copied() {
-        Some(op) => cycles(op),
+        Some(op) => cycles(variant, op),
         None => 0,
     }
 }
 
-/// Base cycle counts for all 6801 opcodes (0x00..0xFF).
+/// Base cycle counts for all MC6800 / MC6802 / MC6808 opcodes (0x00..0xFF).
 /// `0` entries are undefined/illegal opcodes; `cycles()` normalises them to 1.
 #[rustfmt::skip]
-const CYCLES: [u8; 256] = [
+const CYCLES_6800: [u8; 256] = [
 //  0   1   2   3   4   5   6   7   8   9   A   B   C   D   E   F
-    0,  2,  0,  0,  3,  3,  2,  2,  4,  4,  2,  2,  2,  2,  2,  2, // 0x
-    2,  2,  0,  0,  0,  0,  2,  2,  3,  2,  4,  2,  0,  0,  0,  0, // 1x
-    4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4, // 2x
-    4,  4,  4,  4,  4,  4,  4,  4,  5,  5,  3, 10,  5, 10,  9, 12, // 3x
+    0,  2,  0,  0,  0,  0,  2,  2,  4,  4,  2,  2,  2,  2,  2,  2, // 0x
+    2,  2,  0,  0,  0,  0,  2,  2,  0,  2,  0,  2,  0,  0,  0,  0, // 1x
+    4,  0,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4, // 2x
+    4,  4,  4,  4,  4,  4,  4,  4,  0,  5,  0, 10,  0,  0,  9, 12, // 3x
     2,  0,  0,  2,  2,  0,  2,  2,  2,  2,  2,  0,  2,  2,  0,  2, // 4x
     2,  0,  0,  2,  2,  0,  2,  2,  2,  2,  2,  0,  2,  2,  0,  2, // 5x
     7,  0,  0,  7,  7,  0,  7,  7,  7,  7,  7,  0,  7,  7,  4,  7, // 6x
     6,  0,  0,  6,  6,  0,  6,  6,  6,  6,  6,  0,  6,  6,  3,  6, // 7x
-    2,  2,  2,  4,  2,  2,  2,  0,  2,  2,  2,  2,  3,  8,  3,  0, // 8x
-    3,  3,  3,  5,  3,  3,  3,  4,  3,  3,  3,  3,  4,  6,  4,  5, // 9x
-    5,  5,  5,  6,  5,  5,  5,  6,  5,  5,  5,  5,  6,  8,  6,  7, // Ax
-    4,  4,  4,  6,  4,  4,  4,  5,  4,  4,  4,  4,  5,  9,  5,  6, // Bx
+    2,  2,  2,  0,  2,  2,  2,  0,  2,  2,  2,  2,  3,  8,  3,  0, // 8x
+    3,  3,  3,  0,  3,  3,  3,  4,  3,  3,  3,  3,  4,  0,  4,  5, // 9x
+    5,  5,  5,  0,  5,  5,  5,  6,  5,  5,  5,  5,  6,  8,  6,  7, // Ax
+    4,  4,  4,  0,  4,  4,  4,  5,  4,  4,  4,  4,  5,  9,  5,  6, // Bx
+    2,  2,  2,  0,  2,  2,  2,  0,  2,  2,  2,  2,  0,  0,  3,  0, // Cx
+    3,  3,  3,  0,  3,  3,  3,  4,  3,  3,  3,  3,  0,  0,  4,  5, // Dx
+    5,  5,  5,  0,  5,  5,  5,  6,  5,  5,  5,  5,  0,  0,  6,  7, // Ex
+    4,  4,  4,  0,  4,  4,  4,  5,  4,  4,  4,  4,  0,  0,  5,  6, // Fx
+];
+
+/// Base cycle counts for all MC6801 / MC6803 opcodes (0x00..0xFF).
+/// `0` entries are undefined/illegal opcodes; `cycles()` normalises them to 1.
+#[rustfmt::skip]
+const CYCLES_6801: [u8; 256] = [
+//  0   1   2   3   4   5   6   7   8   9   A   B   C   D   E   F
+    0,  2,  0,  0,  3,  3,  2,  2,  3,  3,  2,  2,  2,  2,  2,  2, // 0x
+    2,  2,  0,  0,  0,  0,  2,  2,  0,  2,  0,  2,  0,  0,  0,  0, // 1x
+    3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3, // 2x
+    3,  3,  4,  4,  3,  3,  3,  3,  5,  5,  3, 10,  4, 10,  9, 12, // 3x
+    2,  0,  0,  2,  2,  0,  2,  2,  2,  2,  2,  0,  2,  2,  0,  2, // 4x
+    2,  0,  0,  2,  2,  0,  2,  2,  2,  2,  2,  0,  2,  2,  0,  2, // 5x
+    6,  0,  0,  6,  6,  0,  6,  6,  6,  6,  6,  0,  6,  6,  3,  6, // 6x
+    6,  0,  0,  6,  6,  0,  6,  6,  6,  6,  6,  0,  6,  6,  3,  6, // 7x
+    2,  2,  2,  4,  2,  2,  2,  0,  2,  2,  2,  2,  4,  6,  3,  0, // 8x
+    3,  3,  3,  5,  3,  3,  3,  3,  3,  3,  3,  3,  5,  5,  4,  4, // 9x
+    4,  4,  4,  6,  4,  4,  4,  4,  4,  4,  4,  4,  6,  6,  5,  5, // Ax
+    4,  4,  4,  6,  4,  4,  4,  4,  4,  4,  4,  4,  6,  6,  5,  5, // Bx
     2,  2,  2,  4,  2,  2,  2,  0,  2,  2,  2,  2,  3,  0,  3,  0, // Cx
-    3,  3,  3,  5,  3,  3,  3,  4,  3,  3,  3,  3,  4,  5,  4,  5, // Dx
-    5,  5,  5,  6,  5,  5,  5,  6,  5,  5,  5,  5,  6,  7,  6,  7, // Ex
-    4,  4,  4,  6,  4,  4,  4,  5,  4,  4,  4,  4,  5,  6,  5,  6, // Fx
+    3,  3,  3,  5,  3,  3,  3,  3,  3,  3,  3,  3,  4,  4,  4,  4, // Dx
+    4,  4,  4,  6,  4,  4,  4,  4,  4,  4,  4,  4,  5,  5,  5,  5, // Ex
+    4,  4,  4,  6,  4,  4,  4,  4,  4,  4,  4,  4,  5,  5,  5,  5, // Fx
 ];
 
 /// Returns the base cycle count for an opcode, normalising undefined (0) to 1.
-pub(super) fn cycles(opcode: u8) -> u8 {
-    let c = CYCLES[opcode as usize];
+pub(super) fn cycles(variant: CpuVariant, opcode: u8) -> u8 {
+    let table = match variant {
+        CpuVariant::Mc6800 => &CYCLES_6800,
+        CpuVariant::Mc6801 => &CYCLES_6801,
+    };
+    let c = table[opcode as usize];
     if c == 0 { 1 } else { c }
 }
 
 impl Cpu {
     /// Execute a single opcode (already fetched from memory).
     pub(super) fn execute(&mut self, mem: &mut impl Memory, opcode: u8) {
-        self.cycles += cycles(opcode) as u64;
+        self.cycles += cycles(self.variant, opcode) as u64;
 
         match opcode {
             // =================================================================
@@ -93,30 +116,34 @@ impl Cpu {
             // =================================================================
             0x01 => {} // NOP
 
-            0x04 => {
-                // LSRD: logical shift right D
+            0x04 if self.variant == CpuVariant::Mc6801 => {
+                // LSRD: logical shift right D (6801)
                 let d = self.reg.d();
-                self.reg.cc.set_carry(d & 0x0001 != 0);
+                let c = d & 0x0001 != 0;
                 let result = d >> 1;
                 self.reg.set_d(result);
+                self.reg.cc.set_carry(c);
                 self.reg.cc.set_negative(false);
                 self.reg.cc.set_zero(result == 0);
+                self.reg.cc.set_overflow(c);
             }
-            0x05 => {
-                // ASLD: arithmetic shift left D
+            0x05 if self.variant == CpuVariant::Mc6801 => {
+                // ASLD: arithmetic shift left D (6801)
                 let d = self.reg.d();
-                self.reg.cc.set_carry(d & 0x8000 != 0);
+                let c = d & 0x8000 != 0;
                 let result = d << 1;
                 self.reg.set_d(result);
-                self.reg.cc.set_negative(result & 0x8000 != 0);
-                self.reg.cc.set_zero(result == 0);
-                self.reg.cc.set_overflow((d ^ result) & 0x8000 != 0);
+                self.reg.cc.set_carry(c);
+                self.reg.cc.set_nz16(result);
+                self.reg.cc.set_overflow(self.reg.cc.negative() ^ c);
             }
             0x06 => {
-                // TAP: Transfer A to CC. I-bit update is deferred one instruction.
+                // TAP: Transfer A to CC. Clearing I inhibits IRQ for one instruction.
+                let was_masked = self.reg.cc.irq_inhibit();
                 self.reg.cc = ConditionCodes::from_byte(self.reg.a);
-                self.itmp = Some(self.reg.cc.irq_inhibit());
-                self.reg.cc.set_irq_inhibit(true);
+                if was_masked && !self.reg.cc.irq_inhibit() {
+                    self.irq_inhibit_next = true;
+                }
             }
             0x07 => {
                 // TPA: Transfer CC to A
@@ -136,7 +163,14 @@ impl Cpu {
             0x0B => self.reg.cc.set_overflow(true),  // SEV
             0x0C => self.reg.cc.set_carry(false),    // CLC
             0x0D => self.reg.cc.set_carry(true),     // SEC
-            0x0E => self.reg.cc.set_irq_inhibit(false), // CLI
+            0x0E => {
+                // CLI: Clear interrupt mask. Inhibits IRQ for one instruction.
+                let was_masked = self.reg.cc.irq_inhibit();
+                self.reg.cc.set_irq_inhibit(false);
+                if was_masked {
+                    self.irq_inhibit_next = true;
+                }
+            }
             0x0F => self.reg.cc.set_irq_inhibit(true), // SEI
 
             // =================================================================
@@ -160,21 +194,9 @@ impl Cpu {
                 self.reg.a = self.reg.b;
                 alu::ld8_flags(self.reg.a, &mut self.reg.cc);
             }
-            0x18 => {
-                // XGDX: Exchange D and X (6801 specific)
-                let tmp = self.reg.d();
-                self.reg.set_d(self.reg.x);
-                self.reg.x = tmp;
-            }
             0x19 => {
                 // DAA: Decimal Adjust Accumulator A
                 self.reg.a = alu::daa(self.reg.a, &mut self.reg.cc);
-            }
-            0x1A => {
-                // SLP: Sleep — same effect as WAI (6801-specific)
-                self.push_entire_state(mem);
-                self.reg.cc.set_irq_inhibit(true);
-                self.wai = true;
             }
             0x1B => {
                 // ABA: A = A + B
@@ -182,15 +204,15 @@ impl Cpu {
             }
 
             // =================================================================
-            // 0x20-0x2F: Branches (all 4 cycles)
+            // 0x20-0x2F: Branches (4 cycles on 6800, 3 cycles on 6801)
             // =================================================================
             0x20 => {
                 // BRA
                 let ea = self.addr_relative8(mem);
                 self.reg.pc = ea;
             }
-            0x21 => {
-                // BRN: branch never — consume offset but don't branch
+            0x21 if self.variant == CpuVariant::Mc6801 => {
+                // BRN: branch never — consume offset but don't branch (6801)
                 self.addr_relative8(mem);
             }
             0x22 => {
@@ -327,7 +349,7 @@ impl Cpu {
                 // PSHB: push B onto S
                 self.push_byte_s(mem, self.reg.b);
             }
-            0x38 => {
+            0x38 if self.variant == CpuVariant::Mc6801 => {
                 // PULX: X = pull word from S (6801 specific)
                 self.reg.x = self.pull_word_s(mem);
             }
@@ -335,7 +357,7 @@ impl Cpu {
                 // RTS: PC = pull word from S
                 self.reg.pc = self.pull_word_s(mem);
             }
-            0x3A => {
+            0x3A if self.variant == CpuVariant::Mc6801 => {
                 // ABX: X = X + B (unsigned) (6801 specific)
                 self.reg.x = self.reg.x.wrapping_add(self.reg.b as u16);
             }
@@ -348,11 +370,11 @@ impl Cpu {
                 self.reg.x = self.pull_word_s(mem);
                 self.reg.pc = self.pull_word_s(mem);
             }
-            0x3C => {
+            0x3C if self.variant == CpuVariant::Mc6801 => {
                 // PSHX: push X onto S (6801 specific)
                 self.push_word_s(mem, self.reg.x);
             }
-            0x3D => {
+            0x3D if self.variant == CpuVariant::Mc6801 => {
                 // MUL: D = A * B (unsigned) (6801 specific)
                 let result = alu::mul(self.reg.a, self.reg.b, &mut self.reg.cc);
                 self.reg.set_d(result);
@@ -568,7 +590,7 @@ impl Cpu {
                 let op = self.fetch_byte(mem);
                 self.reg.a = alu::sbc8(self.reg.a, op, &mut self.reg.cc);
             } // SBCA imm
-            0x83 => {
+            0x83 if self.variant == CpuVariant::Mc6801 => {
                 // SUBD imm (6801)
                 let op = self.fetch_word(mem);
                 let result = alu::sub16(self.reg.d(), op, &mut self.reg.cc);
@@ -607,7 +629,7 @@ impl Cpu {
             0x8C => {
                 // CPX imm
                 let op = self.fetch_word(mem);
-                alu::sub16(self.reg.x, op, &mut self.reg.cc);
+                self.cpx(op);
             }
             0x8D => {
                 // BSR rel
@@ -640,7 +662,7 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.a = alu::sbc8(self.reg.a, op, &mut self.reg.cc);
             } // SBCA dir
-            0x93 => {
+            0x93 if self.variant == CpuVariant::Mc6801 => {
                 // SUBD dir (6801)
                 let ea = self.addr_direct(mem);
                 let op = mem.read_word(ea);
@@ -694,10 +716,10 @@ impl Cpu {
                 // CPX dir
                 let ea = self.addr_direct(mem);
                 let op = mem.read_word(ea);
-                alu::sub16(self.reg.x, op, &mut self.reg.cc);
+                self.cpx(op);
             }
-            0x9D => {
-                // JSR dir
+            0x9D if self.variant == CpuVariant::Mc6801 => {
+                // JSR dir (6801)
                 let ea = self.addr_direct(mem);
                 self.push_word_s(mem, self.reg.pc);
                 self.reg.pc = ea;
@@ -734,7 +756,7 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.a = alu::sbc8(self.reg.a, op, &mut self.reg.cc);
             } // SBCA idx
-            0xA3 => {
+            0xA3 if self.variant == CpuVariant::Mc6801 => {
                 // SUBD idx (6801)
                 let ea = self.addr_indexed(mem);
                 let op = mem.read_word(ea);
@@ -788,7 +810,7 @@ impl Cpu {
                 // CPX idx
                 let ea = self.addr_indexed(mem);
                 let op = mem.read_word(ea);
-                alu::sub16(self.reg.x, op, &mut self.reg.cc);
+                self.cpx(op);
             }
             0xAD => {
                 // JSR idx
@@ -828,7 +850,7 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.a = alu::sbc8(self.reg.a, op, &mut self.reg.cc);
             } // SBCA ext
-            0xB3 => {
+            0xB3 if self.variant == CpuVariant::Mc6801 => {
                 // SUBD ext (6801)
                 let ea = self.addr_extended(mem);
                 let op = mem.read_word(ea);
@@ -882,7 +904,7 @@ impl Cpu {
                 // CPX ext
                 let ea = self.addr_extended(mem);
                 let op = mem.read_word(ea);
-                alu::sub16(self.reg.x, op, &mut self.reg.cc);
+                self.cpx(op);
             }
             0xBD => {
                 // JSR ext
@@ -919,7 +941,7 @@ impl Cpu {
                 let op = self.fetch_byte(mem);
                 self.reg.b = alu::sbc8(self.reg.b, op, &mut self.reg.cc);
             } // SBCB imm
-            0xC3 => {
+            0xC3 if self.variant == CpuVariant::Mc6801 => {
                 // ADDD imm (6801)
                 let op = self.fetch_word(mem);
                 let result = alu::add16(self.reg.d(), op, &mut self.reg.cc);
@@ -955,7 +977,7 @@ impl Cpu {
                 let op = self.fetch_byte(mem);
                 self.reg.b = alu::add8(self.reg.b, op, &mut self.reg.cc);
             } // ADDB imm
-            0xCC => {
+            0xCC if self.variant == CpuVariant::Mc6801 => {
                 // LDD imm (6801)
                 let op = self.fetch_word(mem);
                 self.reg.set_d(op);
@@ -986,7 +1008,7 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.b = alu::sbc8(self.reg.b, op, &mut self.reg.cc);
             } // SBCB dir
-            0xD3 => {
+            0xD3 if self.variant == CpuVariant::Mc6801 => {
                 // ADDD dir (6801)
                 let ea = self.addr_direct(mem);
                 let op = mem.read_word(ea);
@@ -1036,14 +1058,14 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.b = alu::add8(self.reg.b, op, &mut self.reg.cc);
             } // ADDB dir
-            0xDC => {
+            0xDC if self.variant == CpuVariant::Mc6801 => {
                 // LDD dir (6801)
                 let ea = self.addr_direct(mem);
                 let op = mem.read_word(ea);
                 self.reg.set_d(op);
                 alu::ld16_flags(op, &mut self.reg.cc);
             }
-            0xDD => {
+            0xDD if self.variant == CpuVariant::Mc6801 => {
                 // STD dir (6801)
                 let ea = self.addr_direct(mem);
                 let d = self.reg.d();
@@ -1082,7 +1104,7 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.b = alu::sbc8(self.reg.b, op, &mut self.reg.cc);
             } // SBCB idx
-            0xE3 => {
+            0xE3 if self.variant == CpuVariant::Mc6801 => {
                 // ADDD idx (6801)
                 let ea = self.addr_indexed(mem);
                 let op = mem.read_word(ea);
@@ -1132,14 +1154,14 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.b = alu::add8(self.reg.b, op, &mut self.reg.cc);
             } // ADDB idx
-            0xEC => {
+            0xEC if self.variant == CpuVariant::Mc6801 => {
                 // LDD idx (6801)
                 let ea = self.addr_indexed(mem);
                 let op = mem.read_word(ea);
                 self.reg.set_d(op);
                 alu::ld16_flags(op, &mut self.reg.cc);
             }
-            0xED => {
+            0xED if self.variant == CpuVariant::Mc6801 => {
                 // STD idx (6801)
                 let ea = self.addr_indexed(mem);
                 let d = self.reg.d();
@@ -1178,7 +1200,7 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.b = alu::sbc8(self.reg.b, op, &mut self.reg.cc);
             } // SBCB ext
-            0xF3 => {
+            0xF3 if self.variant == CpuVariant::Mc6801 => {
                 // ADDD ext (6801)
                 let ea = self.addr_extended(mem);
                 let op = mem.read_word(ea);
@@ -1228,14 +1250,14 @@ impl Cpu {
                 let op = mem.read(ea);
                 self.reg.b = alu::add8(self.reg.b, op, &mut self.reg.cc);
             } // ADDB ext
-            0xFC => {
+            0xFC if self.variant == CpuVariant::Mc6801 => {
                 // LDD ext (6801)
                 let ea = self.addr_extended(mem);
                 let op = mem.read_word(ea);
                 self.reg.set_d(op);
                 alu::ld16_flags(op, &mut self.reg.cc);
             }
-            0xFD => {
+            0xFD if self.variant == CpuVariant::Mc6801 => {
                 // STD ext (6801)
                 let ea = self.addr_extended(mem);
                 let d = self.reg.d();
@@ -1259,6 +1281,15 @@ impl Cpu {
             _ => {
                 // Undefined/illegal opcode: mark illegal flag
                 self.illegal = true;
+            }
+        }
+    }
+
+    fn cpx(&mut self, op: u16) {
+        match self.variant {
+            CpuVariant::Mc6800 => alu::cpx_6800(self.reg.x, op, &mut self.reg.cc),
+            CpuVariant::Mc6801 => {
+                alu::sub16(self.reg.x, op, &mut self.reg.cc);
             }
         }
     }

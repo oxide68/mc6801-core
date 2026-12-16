@@ -1,16 +1,5 @@
-//   Copyright 2026 Martin Åkesson
-//
-//   Licensed under the Apache License, Version 2.0 (the "License");
-//   you may not use this file except in compliance with the License.
-//   You may obtain a copy of the License at
-//
-//       http://www.apache.org/licenses/LICENSE-2.0
-//
-//   Unless required by applicable law or agreed to in writing, software
-//   distributed under the License is distributed on an "AS IS" BASIS,
-//   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//   See the License for the specific language governing permissions and
-//   limitations under the License.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The oxide68 Contributors
 
 //! Unit tests for ALU operations.
 
@@ -157,11 +146,12 @@ fn clr8_flags() {
 fn tst8_zero() {
     let mut cc = ConditionCodes::new();
     cc.set_carry(true);
+    cc.set_overflow(true);
     alu::tst8(0x00, &mut cc);
     assert!(cc.zero());
     assert!(!cc.negative());
     assert!(!cc.overflow());
-    assert!(cc.carry()); // TST does not affect C
+    assert!(!cc.carry()); // MC6800/MC6801 TST always clears C
 }
 
 #[test]
@@ -188,6 +178,12 @@ fn lsr8_carry() {
     assert_eq!(r, 0x00);
     assert!(cc.carry());
     assert!(!cc.negative()); // LSR always clears N
+    assert!(cc.overflow()); // V = N ^ C = 0 ^ 1 = 1
+
+    let r = alu::lsr8(0x02, &mut cc);
+    assert_eq!(r, 0x01);
+    assert!(!cc.carry());
+    assert!(!cc.overflow()); // V = N ^ C = 0 ^ 0 = 0
 }
 
 #[test]
@@ -197,6 +193,13 @@ fn asr8_preserves_sign() {
     assert_eq!(r, 0xC0); // bit 7 preserved
     assert!(!cc.carry());
     assert!(cc.negative());
+    assert!(cc.overflow()); // V = N ^ C = 1 ^ 0 = 1
+
+    let r = alu::asr8(0x81, &mut cc);
+    assert_eq!(r, 0xC0);
+    assert!(cc.carry());
+    assert!(cc.negative());
+    assert!(!cc.overflow()); // V = N ^ C = 1 ^ 1 = 0
 }
 
 #[test]
@@ -206,6 +209,7 @@ fn rol8_through_carry() {
     let r = alu::rol8(0x00, &mut cc);
     assert_eq!(r, 0x01); // old carry rotated in
     assert!(!cc.carry()); // bit 7 was 0
+    assert!(!cc.overflow()); // V = N ^ C = 0 ^ 0 = 0
 }
 
 #[test]
@@ -216,6 +220,14 @@ fn ror8_through_carry() {
     assert_eq!(r, 0x80); // old carry → bit 7
     assert!(!cc.carry());
     assert!(cc.negative());
+    assert!(cc.overflow()); // V = N ^ C = 1 ^ 0 = 1
+
+    cc.set_carry(true);
+    let r = alu::ror8(0x01, &mut cc);
+    assert_eq!(r, 0x80);
+    assert!(cc.carry());
+    assert!(cc.negative());
+    assert!(!cc.overflow()); // V = N ^ C = 1 ^ 1 = 0
 }
 
 #[test]
@@ -264,10 +276,16 @@ fn sub16_borrow() {
 #[test]
 fn mul_basic() {
     let mut cc = ConditionCodes::new();
+    cc.set_zero(true);
+    cc.set_negative(true);
+    cc.set_overflow(true);
     let r = alu::mul(10, 20, &mut cc);
     assert_eq!(r, 200);
-    assert!(!cc.zero());
     assert!(cc.carry()); // bit 7 of low byte: 200 = 0xC8, bit 7 set
+    // MC6801 MUL leaves N, Z, V unchanged.
+    assert!(cc.zero());
+    assert!(cc.negative());
+    assert!(cc.overflow());
 }
 
 #[test]
@@ -275,8 +293,30 @@ fn mul_zero() {
     let mut cc = ConditionCodes::new();
     let r = alu::mul(0, 100, &mut cc);
     assert_eq!(r, 0);
-    assert!(cc.zero());
+    assert!(!cc.zero()); // Z left unchanged
     assert!(!cc.carry());
+}
+
+#[test]
+fn cpx_6800_flags_high_byte_nv_and_preserves_carry() {
+    // 0x0100 - 0x0101: full 16-bit is negative with borrow, but high byte 0x01 - 0x01 = 0x00.
+    let mut cc = ConditionCodes::new();
+    cc.set_carry(true);
+    alu::cpx_6800(0x0100, 0x0101, &mut cc);
+    assert!(!cc.zero()); // 16-bit not equal
+    assert!(!cc.negative()); // high byte difference is 0x00
+    assert!(!cc.overflow());
+    assert!(cc.carry()); // C preserved
+
+    cc.set_carry(false);
+    alu::cpx_6800(0x8000, 0x0100, &mut cc);
+    assert!(!cc.zero());
+    assert!(!cc.negative()); // 0x80 - 0x01 = 0x7F
+    assert!(cc.overflow()); // signed high-byte overflow
+    assert!(!cc.carry()); // C preserved
+
+    alu::cpx_6800(0x1234, 0x1234, &mut cc);
+    assert!(cc.zero());
 }
 
 #[test]

@@ -1,13 +1,15 @@
 [package]
 name = "mc6801-core"
-description = "Motorola 6801 CPU emulator core"
+description = "Motorola 6800/6801/6802/6803/6808 CPU emulator core"
 version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
-keywords = ["6801", "mc6801", "emulator", "motorola"]
-categories = ["emulators", "embedded"]
+keywords = ["6801", "6800", "6808", "emulator", "motorola"]
+categories = ["emulators", "embedded", "no-std"]
 readme = "README.md"
-include = ["/src", "/tests"]
+repository = "https://github.com/oxide68/mc6801-core"
+documentation = "https://docs.rs/mc6801-core"
+include = ["/src", "/tests", "/asm", "/examples", "/LICENSE", "/NOTICE", "/README.md", "/CHANGELOG.md"]
 
 [lib]
 name = "mc6801_core"

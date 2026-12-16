@@ -1,7 +1,7 @@
 ; ---------------------------------------------------------------------------
 ; MC6801 CPU Integration Test Suite
-; Copyright (c) 2026 Martin Åkesson
-; Licensed under the Apache License, Version 2.0
+; SPDX-License-Identifier: Apache-2.0
+; Copyright 2026 The oxide68 Contributors
 ;
 ; Build:
 ;   vasm6800_mot -m6801 -Fbin -o mc6801_test.bin mc6801_test.asm

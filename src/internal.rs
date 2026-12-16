@@ -1,16 +1,5 @@
-//   Copyright 2026 Martin Åkesson
-//
-//   Licensed under the Apache License, Version 2.0 (the "License");
-//   you may not use this file except in compliance with the License.
-//   You may obtain a copy of the License at
-//
-//       http://www.apache.org/licenses/LICENSE-2.0
-//
-//   Unless required by applicable law or agreed to in writing, software
-//   distributed under the License is distributed on an "AS IS" BASIS,
-//   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//   See the License for the specific language governing permissions and
-//   limitations under the License.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The oxide68 Contributors
 
 //! MC6801 on-chip peripheral — internal RAM and I/O register block.
 //!
@@ -109,7 +98,9 @@
 //!
 //! **Output Compare (`OCF`):** set when `FRC == OCR` (after increment).
 //! Cleared by the two-step sequence: (1) read `TCSR` while `OCF=1`;
-//! (2) write to `OCRH` (`0x0B`).
+//! (2) write to either `OCRH` (`0x0B`) or `OCRL` (`0x0C`). Writing `OCRH`
+//! inhibits output compare for one E-clock cycle (cleared early by a write
+//! to `OCRL`) so 16-bit updates do not trigger spurious matches mid-write.
 //!
 //! **Timer Overflow (`TOF`):** set when `FRC` wraps from `0xFFFF` to `0x0000`.
 //! Cleared by: (1) read `TCSR` while `TOF=1`; (2) read `FRCH` (`0x09`).
@@ -172,6 +163,8 @@ pub struct InternalPeripheral {
     ocf_read: bool,
     /// First half of the TOF clear sequence: TCSR was read while TOF=1.
     tof_read: bool,
+    /// One-cycle output compare inhibit armed by writing OCRH (`0x0B`).
+    ocr_inhibit: bool,
 }
 
 impl InternalPeripheral {
@@ -189,6 +182,7 @@ impl InternalPeripheral {
             tcsr: 0,
             ocf_read: false,
             tof_read: false,
+            ocr_inhibit: false,
         };
         peripheral.reset();
         peripheral
@@ -202,6 +196,7 @@ impl InternalPeripheral {
         self.tcsr = 0;
         self.ocf_read = false;
         self.tof_read = false;
+        self.ocr_inhibit = false;
 
         self.regs[0x00..=0x01].fill(0); // Port data direction registers.
         self.regs[0x0F..=0x12].copy_from_slice(&[0, 0, 0x20, 0]); // P3CSR, RMCR, TRCSR, RDR.
@@ -289,16 +284,24 @@ impl InternalPeripheral {
             }
             // FRC (read-only) — ignore writes
             0x09 | 0x0A => {}
-            // OCR high byte: also performs the second step of the OCF clear sequence.
+            // OCR high byte: inhibits compare for one cycle and completes OCF clear if armed.
             0x0B => {
                 self.ocr = (self.ocr & 0x00FF) | ((val as u16) << 8);
+                self.ocr_inhibit = true;
                 if self.ocf_read {
                     self.tcsr &= !TCSR_OCF;
                     self.ocf_read = false;
                 }
             }
-            // OCR low byte
-            0x0C => self.ocr = (self.ocr & 0xFF00) | val as u16,
+            // OCR low byte: lifts compare inhibit and completes OCF clear if armed.
+            0x0C => {
+                self.ocr = (self.ocr & 0xFF00) | val as u16;
+                self.ocr_inhibit = false;
+                if self.ocf_read {
+                    self.tcsr &= !TCSR_OCF;
+                    self.ocf_read = false;
+                }
+            }
             // ICR and RDR (read-only) — ignore writes
             0x0D | 0x0E | 0x12 => {}
             // P3CSR, RMCR, TRCSR, TDR, RCR (stubbed)
@@ -349,7 +352,9 @@ impl Clocked for InternalPeripheral {
                 self.tcsr |= TCSR_TOF;
             }
             self.frc = self.frc.wrapping_add(1);
-            if self.frc == self.ocr {
+            if self.ocr_inhibit {
+                self.ocr_inhibit = false;
+            } else if self.frc == self.ocr {
                 self.tcsr |= TCSR_OCF;
             }
         }

@@ -1,27 +1,17 @@
-//   Copyright 2026 Martin Åkesson
-//
-//   Licensed under the Apache License, Version 2.0 (the "License");
-//   you may not use this file except in compliance with the License.
-//   You may obtain a copy of the License at
-//
-//       http://www.apache.org/licenses/LICENSE-2.0
-//
-//   Unless required by applicable law or agreed to in writing, software
-//   distributed under the License is distributed on an "AS IS" BASIS,
-//   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//   See the License for the specific language governing permissions and
-//   limitations under the License.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The oxide68 Contributors
 
 #![no_std]
 
 //! # mc6801-core
 //!
-//! A Motorola 6801 CPU emulator core.
+//! A Motorola 6800/6801/6802/6803/6808 CPU emulator core.
 //!
-//! Provides a [`Cpu`] that executes 6801 instructions against any memory system
-//! implementing the [`Memory`] trait. Peripheral timing and interrupt signals are
-//! handled separately via the [`Clocked`] trait, which is called by the host loop
-//! independently of the CPU.
+//! Provides a [`Cpu`] that executes MC6801/MC6803 instructions by default, or
+//! MC6800/MC6802/MC6808 instructions and timings via [`Cpu::with_variant`],
+//! against any memory system implementing [`Memory`]. Peripheral timing and
+//! interrupt signals are handled separately via [`Clocked`], which is called by
+//! the host loop independently of the CPU.
 //! The core has no dependencies and can run in `no_std` environments.
 //!
 //! ## Example
@@ -61,8 +51,8 @@ pub mod peripheral;
 pub mod registers;
 
 pub use cpu::{
-    Cpu, VEC_IRQ, VEC_NMI, VEC_RESET, VEC_SCI, VEC_SWI, VEC_TIMER_IC, VEC_TIMER_OC, VEC_TIMER_OV,
-    instruction_cycles,
+    Cpu, CpuVariant, VEC_IRQ, VEC_NMI, VEC_RESET, VEC_SCI, VEC_SWI, VEC_TIMER_IC, VEC_TIMER_OC,
+    VEC_TIMER_OV, instruction_cycles, instruction_cycles_for,
 };
 pub use internal::InternalPeripheral;
 pub use memory::Memory;

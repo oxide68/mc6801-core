@@ -1,23 +1,14 @@
-//   Copyright 2026 Martin Åkesson
-//
-//   Licensed under the Apache License, Version 2.0 (the "License");
-//   you may not use this file except in compliance with the License.
-//   You may obtain a copy of the License at
-//
-//       http://www.apache.org/licenses/LICENSE-2.0
-//
-//   Unless required by applicable law or agreed to in writing, software
-//   distributed under the License is distributed on an "AS IS" BASIS,
-//   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//   See the License for the specific language governing permissions and
-//   limitations under the License.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The oxide68 Contributors
 
 //! Integration tests for the CPU — load short programs and verify behavior.
 
 extern crate std;
 
 use self::std::vec::Vec;
-use crate::{BusSignals, Cpu, Memory, VEC_IRQ, VEC_NMI, VEC_RESET, VEC_TIMER_OC, VEC_TIMER_OV};
+use crate::{
+    BusSignals, Cpu, CpuVariant, Memory, VEC_IRQ, VEC_NMI, VEC_RESET, VEC_TIMER_OC, VEC_TIMER_OV,
+};
 
 /// Simple 64KB flat RAM mem for testing.
 struct TestMem {
@@ -457,23 +448,16 @@ fn tba_transfer_b_to_a() {
 }
 
 #[test]
-fn xgdx_exchange_d_and_x() {
-    // LDAA #$12, LDAB #$34 (D=$1234), LDX #$ABCD, XGDX
-    let (mut cpu, mut mem) = setup(
-        &[
-            0x86, 0x12, // LDAA #$12
-            0xC6, 0x34, // LDAB #$34 → D = $1234
-            0xCE, 0xAB, 0xCD, // LDX #$ABCD
-            0x18, // XGDX
-        ],
-        0x0400,
-    );
-    cpu.step(&mut mem);
-    cpu.step(&mut mem);
-    cpu.step(&mut mem);
-    cpu.step(&mut mem); // XGDX
-    assert_eq!(cpu.registers().d(), 0xABCD); // D now has old X
-    assert_eq!(cpu.registers().x, 0x1234); // X now has old D
+fn hd6301_opcodes_are_illegal_on_mc6801() {
+    for opcode in [0x18u8, 0x1A] {
+        let (mut cpu, mut mem) = setup(&[opcode, 0x01], 0x0400);
+        assert_eq!(cpu.step(&mut mem), 1);
+        assert!(
+            cpu.illegal(),
+            "opcode {opcode:#04X} must be illegal on MC6801"
+        );
+        assert_eq!(cpu.registers().pc, 0x0401);
+    }
 }
 
 #[test]
@@ -496,15 +480,16 @@ fn tsx_txs() {
 
 #[test]
 fn tap_tpa() {
-    // TPA exposes the interrupt mask and fixed bits. TAP updates writable flags.
+    // TPA exposes the interrupt mask and fixed bits. TAP updates writable flags immediately,
+    // while deferring maskable IRQ recognition by one instruction when clearing I.
     let (mut cpu, mut mem) = setup(
         &[
             0x0F, // SEI → I=1
             0x07, // TPA → A = CC
             0x16, // TAB (save CC in B)
             0x86, 0x00, // LDAA #$00
-            0x06, // TAP clears the writable flags (I update deferred)
-            0x07, // TPA reads the CCR after the deferred I update
+            0x06, // TAP clears writable flags including I
+            0x07, // TPA reads updated CCR
         ],
         0x0400,
     );
@@ -515,10 +500,126 @@ fn tap_tpa() {
     cpu.step(&mut mem); // TAB (save CC in B)
     cpu.step(&mut mem); // LDAA #$00
     cpu.step(&mut mem); // TAP
-    assert!(cpu.registers().cc.irq_inhibit());
+    assert!(!cpu.registers().cc.irq_inhibit());
     cpu.step(&mut mem); // TPA
     assert_eq!(cpu.registers().a, 0xC0);
     assert!(!cpu.registers().cc.irq_inhibit());
+}
+
+#[test]
+fn cli_and_tap_defer_maskable_irq_by_one_instruction() {
+    // CLI; NOP; NOP with IRQ already asserted: first NOP runs before IRQ is taken.
+    let (mut cpu, mut mem) = setup(&[0x0E, 0x01, 0x01], 0x0400);
+    cpu.registers_mut().s = 0x0C00;
+    mem.write_bytes(VEC_IRQ, &[0x05, 0x00]);
+    cpu.set_irq(true);
+
+    cpu.step(&mut mem); // CLI (I: 1 -> 0)
+    assert!(!cpu.registers().cc.irq_inhibit());
+    assert_eq!(cpu.registers().pc, 0x0401);
+
+    cpu.step(&mut mem); // NOP executes before pending IRQ
+    assert_eq!(cpu.registers().pc, 0x0402);
+
+    cpu.step(&mut mem); // IRQ fires now
+    assert_eq!(cpu.registers().pc, 0x0500);
+
+    // Same for TAP clearing I: LDAA #$00; TAP; NOP; NOP
+    let (mut cpu, mut mem) = setup(&[0x86, 0x00, 0x06, 0x01, 0x01], 0x0400);
+    cpu.registers_mut().s = 0x0C00;
+    mem.write_bytes(VEC_IRQ, &[0x05, 0x00]);
+    cpu.set_irq(true);
+
+    cpu.step(&mut mem); // LDAA #$00
+    cpu.step(&mut mem); // TAP (I: 1 -> 0)
+    assert!(!cpu.registers().cc.irq_inhibit());
+
+    cpu.step(&mut mem); // NOP executes before pending IRQ
+    assert_eq!(cpu.registers().pc, 0x0404);
+
+    cpu.step(&mut mem); // IRQ fires now
+    assert_eq!(cpu.registers().pc, 0x0500);
+
+    // NMI is NOT delayed by CLI.
+    let (mut cpu, mut mem) = setup(&[0x0E, 0x01], 0x0400);
+    cpu.registers_mut().s = 0x0C00;
+    mem.write_bytes(VEC_NMI, &[0x06, 0x00]);
+    cpu.step(&mut mem); // CLI
+    cpu.trigger_nmi();
+    cpu.step(&mut mem); // NMI fires immediately
+    assert_eq!(cpu.registers().pc, 0x0600);
+}
+
+#[test]
+fn lsrd_sets_overflow_equal_to_carry() {
+    let (mut cpu, mut mem) = setup(&[0xCC, 0x00, 0x01, 0x04], 0x0400); // LDD #$0001; LSRD
+    cpu.step(&mut mem);
+    cpu.step(&mut mem);
+    assert_eq!(cpu.registers().d(), 0x0000);
+    assert!(cpu.registers().cc.zero());
+    assert!(!cpu.registers().cc.negative());
+    assert!(cpu.registers().cc.carry());
+    assert!(cpu.registers().cc.overflow());
+}
+
+#[test]
+fn mc6800_variant_cycles_cpx_opcodes_and_timers() {
+    assert_eq!(CpuVariant::MC6802, CpuVariant::Mc6800);
+    assert_eq!(CpuVariant::MC6808, CpuVariant::Mc6800);
+    assert_eq!(CpuVariant::MC6803, CpuVariant::Mc6801);
+
+    // MC6800 timings: BRA takes 4 cycles (vs 3 on MC6801), reset preserves variant.
+    let mut mem = TestMem::new();
+    mem.set_reset_vector(0x0400);
+    mem.write_bytes(0x0400, &[0x20, 0x00]); // BRA +0
+    let mut cpu = Cpu::with_variant(CpuVariant::MC6808);
+    cpu.reset(&mut mem);
+    assert_eq!(cpu.variant(), CpuVariant::Mc6800);
+    assert_eq!(cpu.step(&mut mem), 4);
+
+    // MC6800 CPX leaves C unchanged and computes N/V from the high byte only.
+    mem.write_bytes(0x0400, &[0x0D, 0xCE, 0x01, 0x00, 0x8C, 0x01, 0x01]); // SEC; LDX #$0100; CPX #$0101
+    cpu.reset(&mut mem);
+    cpu.step(&mut mem); // SEC
+    cpu.step(&mut mem); // LDX
+    assert_eq!(cpu.step(&mut mem), 3); // CPX imm is 3 cycles on MC6800
+    assert!(!cpu.registers().cc.zero());
+    assert!(!cpu.registers().cc.negative());
+    assert!(cpu.registers().cc.carry()); // C preserved on MC6800
+
+    // Same sequence on MC6801: CPX imm is 4 cycles and sets full 16-bit N and C.
+    let mut cpu6801 = Cpu::with_variant(CpuVariant::Mc6801);
+    cpu6801.reset(&mut mem);
+    cpu6801.step(&mut mem); // SEC
+    cpu6801.step(&mut mem); // LDX
+    assert_eq!(cpu6801.step(&mut mem), 4);
+    assert!(!cpu6801.registers().cc.zero());
+    assert!(cpu6801.registers().cc.negative());
+    assert!(cpu6801.registers().cc.carry());
+
+    // 6801-only opcodes are illegal on MC6800/6808.
+    for opcode in [
+        0x04u8, 0x05, 0x21, 0x38, 0x3A, 0x3C, 0x3D, 0x83, 0x93, 0x9D, 0xA3, 0xB3, 0xC3, 0xCC, 0xD3,
+        0xDC, 0xDD, 0xE3, 0xEC, 0xED, 0xF3, 0xFC, 0xFD,
+    ] {
+        mem.write_bytes(0x0400, &[opcode]);
+        cpu.reset(&mut mem);
+        assert_eq!(cpu.step(&mut mem), 1);
+        assert!(
+            cpu.illegal(),
+            "opcode {opcode:#04X} must be illegal on MC6800"
+        );
+    }
+
+    // MC6800 ignores MC6801 internal timer interrupts.
+    mem.write_bytes(0x0400, &[0x01]); // NOP
+    mem.write_bytes(VEC_TIMER_OC, &[0x06, 0x00]);
+    mem.write_bytes(VEC_TIMER_OV, &[0x07, 0x00]);
+    cpu.reset(&mut mem);
+    cpu.registers_mut().cc.set_irq_inhibit(false);
+    cpu.apply_signals(BusSignals::TIMER_OC | BusSignals::TIMER_OV);
+    assert_eq!(cpu.step(&mut mem), 2);
+    assert_eq!(cpu.registers().pc, 0x0401);
 }
 
 // ===========================================================================

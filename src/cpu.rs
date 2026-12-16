@@ -1,16 +1,5 @@
-//   Copyright 2026 Martin Åkesson
-//
-//   Licensed under the Apache License, Version 2.0 (the "License");
-//   you may not use this file except in compliance with the License.
-//   You may obtain a copy of the License at
-//
-//       http://www.apache.org/licenses/LICENSE-2.0
-//
-//   Unless required by applicable law or agreed to in writing, software
-//   distributed under the License is distributed on an "AS IS" BASIS,
-//   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//   See the License for the specific language governing permissions and
-//   limitations under the License.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The oxide68 Contributors
 
 use core::fmt;
 
@@ -20,7 +9,7 @@ use crate::registers::Registers;
 
 mod opcodes;
 
-pub use opcodes::instruction_cycles;
+pub use opcodes::{instruction_cycles, instruction_cycles_for};
 
 // ---------------------------------------------------------------------------
 // Interrupt vector addresses
@@ -38,12 +27,51 @@ pub const VEC_SCI: u16 = 0xFFF0; // Serial Communications Interface
 const RESET_VECTOR_CYCLES: u64 = 2;
 
 // ---------------------------------------------------------------------------
+// CPU variant
+// ---------------------------------------------------------------------------
+
+/// Motorola 6800-family CPU model emulated by [`Cpu`].
+///
+/// The MC6800, MC6802, and MC6808 share the same instruction set, flag
+/// behavior, and cycle timings ([`Self::Mc6800`]). The MC6801 and MC6803 share
+/// the enhanced instruction set, fixed 16-bit `CPX` flags, and faster cycle
+/// timings ([`Self::Mc6801`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CpuVariant {
+    /// Motorola MC6800 / MC6802 / MC6808.
+    ///
+    /// Uses MC6800 instruction timings, treats 6801-only opcodes as illegal,
+    /// ignores MC6801 internal timer interrupts, and emulates MC6800 `CPX`
+    /// flags (16-bit `Z`, high-byte `N`/`V`, `C` unchanged).
+    Mc6800,
+    /// Motorola MC6801 / MC6803 (default).
+    ///
+    /// Includes the 6801 instruction extensions (`LDD`, `STD`, `ADDD`, `SUBD`,
+    /// `LSRD`, `ASLD`, `MUL`, `ABX`, `PSHX`, `PULX`, `BRN`, direct `JSR`),
+    /// MC6801 cycle timings, internal timer vectors, and full 16-bit `CPX`
+    /// flags including `C`.
+    #[default]
+    Mc6801,
+}
+
+impl CpuVariant {
+    /// Alias for [`Self::Mc6800`] (identical CPU core and cycle timings).
+    pub const MC6802: Self = Self::Mc6800;
+    /// Alias for [`Self::Mc6800`] (identical CPU core and cycle timings).
+    pub const MC6808: Self = Self::Mc6800;
+    /// Alias for [`Self::Mc6801`] (identical CPU core and cycle timings).
+    pub const MC6803: Self = Self::Mc6801;
+}
+
+// ---------------------------------------------------------------------------
 // CPU state
 // ---------------------------------------------------------------------------
 
-/// Motorola 6801 CPU emulator.
+/// Motorola 6800/6801-family CPU emulator.
 #[derive(Clone)]
 pub struct Cpu {
+    /// Selected Motorola 6800-family variant.
+    variant: CpuVariant,
     /// Programmer-visible registers.
     pub(super) reg: Registers,
     /// Total elapsed cycles since reset.
@@ -62,18 +90,21 @@ pub struct Cpu {
     reset_pending: bool,
     /// WAI: entire state already pushed, waiting for a serviceable interrupt.
     wai: bool,
-    /// Pending real I-bit value after TAP instruction.
-    ///
-    /// When TAP executes, it forces I=1 for the rest of that instruction and
-    /// stores the actual requested value here. At the start of the next step
-    /// this value is applied to the CC register.
-    itmp: Option<bool>,
+    /// Inhibit maskable interrupts for the next instruction after `CLI`/`TAP`
+    /// clears the `I` bit.
+    pub(super) irq_inhibit_next: bool,
 }
 
 impl Cpu {
-    /// Create a new CPU with the registers and execution state initialized.
+    /// Create a new MC6801 CPU with the registers and execution state initialized.
     pub fn new() -> Self {
+        Self::with_variant(CpuVariant::Mc6801)
+    }
+
+    /// Create a new CPU configured for a specific 6800-family [`CpuVariant`].
+    pub fn with_variant(variant: CpuVariant) -> Self {
         Self {
+            variant,
             reg: Registers::new(),
             cycles: 0,
             halted: false,
@@ -82,14 +113,20 @@ impl Cpu {
             nmi_pending: false,
             reset_pending: false,
             wai: false,
-            itmp: None,
+            irq_inhibit_next: false,
         }
+    }
+
+    /// Return the configured [`CpuVariant`].
+    pub const fn variant(&self) -> CpuVariant {
+        self.variant
     }
 
     /// Immediately fetch the reset vector, set I, and zero the cycle counter.
     ///
-    /// Sampled input levels are preserved. If RESET is held, subsequent steps
-    /// idle until it is released and then fetch the vector again.
+    /// Sampled input levels and [`Self::variant`] are preserved. If RESET is
+    /// held, subsequent steps idle until it is released and then fetch the
+    /// vector again.
     pub fn reset(&mut self, mem: &mut impl Memory) {
         self.reg = Registers::new();
         self.reg.cc.set_irq_inhibit(true);
@@ -100,7 +137,7 @@ impl Cpu {
         self.nmi_pending = false;
         self.reset_pending = self.input_pins.contains(BusSignals::RESET);
         self.wai = false;
-        self.itmp = None;
+        self.irq_inhibit_next = false;
     }
 
     /// Read-only access to the programmer-visible registers.
@@ -186,14 +223,12 @@ impl Cpu {
             return 0;
         }
 
-        // Consume the deferred TAP I-bit update (applied at start of next step).
-        if let Some(i) = self.itmp.take() {
-            self.reg.cc.set_irq_inhibit(i);
-        }
+        let mask_irq_this_step = self.irq_inhibit_next;
+        self.irq_inhibit_next = false;
 
         let start_cycles = self.cycles;
 
-        if self.check_interrupts(mem) {
+        if self.check_interrupts(mem, mask_irq_this_step) {
             return self.cycles - start_cycles;
         }
 
@@ -228,17 +263,21 @@ impl Cpu {
 
     // ---- interrupt logic ----
 
-    fn check_interrupts(&mut self, mem: &mut impl Memory) -> bool {
+    fn check_interrupts(&mut self, mem: &mut impl Memory, mask_irq_this_step: bool) -> bool {
         let vector = if self.nmi_pending {
             self.nmi_pending = false;
             VEC_NMI
-        } else if self.reg.cc.irq_inhibit() {
+        } else if self.reg.cc.irq_inhibit() || mask_irq_this_step {
             return false;
         } else if self.input_pins.contains(BusSignals::IRQ) {
             VEC_IRQ
-        } else if self.input_pins.contains(BusSignals::TIMER_OC) {
+        } else if self.variant == CpuVariant::Mc6801
+            && self.input_pins.contains(BusSignals::TIMER_OC)
+        {
             VEC_TIMER_OC
-        } else if self.input_pins.contains(BusSignals::TIMER_OV) {
+        } else if self.variant == CpuVariant::Mc6801
+            && self.input_pins.contains(BusSignals::TIMER_OV)
+        {
             VEC_TIMER_OV
         } else {
             return false;

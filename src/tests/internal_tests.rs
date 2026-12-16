@@ -1,16 +1,5 @@
-//   Copyright 2026 Martin Åkesson
-//
-//   Licensed under the Apache License, Version 2.0 (the "License");
-//   you may not use this file except in compliance with the License.
-//   You may obtain a copy of the License at
-//
-//       http://www.apache.org/licenses/LICENSE-2.0
-//
-//   Unless required by applicable law or agreed to in writing, software
-//   distributed under the License is distributed on an "AS IS" BASIS,
-//   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//   See the License for the specific language governing permissions and
-//   limitations under the License.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The oxide68 Contributors
 
 use crate::internal::InternalPeripheral;
 use crate::peripheral::{BusSignals, Clocked};
@@ -208,6 +197,41 @@ fn ocf_cleared_by_two_step_sequence() {
     // Step 2: write OCR high byte → clears OCF
     p.write(0x000B, 0x00);
     assert_eq!(p.tcsr() & 0x40, 0x00, "OCF should be cleared");
+}
+
+#[test]
+fn ocf_cleared_by_writing_ocr_low_byte() {
+    let mut p = fresh();
+    p.write(0x000B, 0x00);
+    p.write(0x000C, 0x03);
+    let _ = p.tick(3); // OCF set
+    assert_eq!(p.tcsr() & 0x40, 0x40);
+
+    let _ = p.read(0x0008);
+    p.write(0x000C, 0x10);
+    assert_eq!(p.tcsr() & 0x40, 0x00, "writing OCRL should also clear OCF");
+}
+
+#[test]
+fn writing_ocrh_inhibits_compare_for_one_cycle() {
+    let mut p = fresh();
+    p.write(0x000B, 0x00);
+    p.write(0x000C, 0x05);
+    let _ = p.tick(4); // FRC = 4
+
+    // Writing OCRH inhibits output compare on the immediately following cycle (FRC -> 5).
+    p.write(0x000B, 0x00);
+    let _ = p.tick(1); // FRC = 5, inhibited
+    assert_eq!(
+        p.tcsr() & 0x40,
+        0x00,
+        "compare must be inhibited for 1 cycle"
+    );
+
+    // Inhibit expires automatically after one cycle, so a subsequent match fires normally.
+    let _ = p.tick(0xFFFF); // wraps to FRC = 4
+    let _ = p.tick(1); // FRC = 5, not inhibited
+    assert_eq!(p.tcsr() & 0x40, 0x40, "compare must resume after 1 cycle");
 }
 
 #[test]
